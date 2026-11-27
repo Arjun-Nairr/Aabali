@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aabali",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-20",
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/photos/*"]
+  },
+  // Re-checks unresolved Ziina payments (closed tabs, missed webhooks). See scheduled() in src/worker.js.
+  "triggers": { "crons": ["*/30 * * * *"] },
+  "dev": { "port": 8787 }
+}

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A’abali Supper Club · Preview</title>
+  <meta name="description" content="A supper club in Dubai, hosted around one shared table.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Provisional type: Fraunces (soft-serif display) and Nunito stand in for Urbane Rounded; Reem Kufi for Hacen Beirut. -->
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..800,100;1,9..144,300..800,100&family=Nunito:wght@400;600;700;800&family=Reem+Kufi:wght@500;700&display=swap" rel="stylesheet">
+  <!-- Preloads mirror the hero <picture> sources exactly, so the browser fetches one hero file early and reuses it. -->
+  <link rel="preload" as="image" type="image/webp" imagesrcset="assets/dsc05399-1024.webp 1024w, assets/dsc05399-1440.webp 1440w, assets/dsc05399-2048.webp 2048w" imagesizes="max(100vw, 150vh)" media="(min-width: 768px)" fetchpriority="high">
+  <link rel="preload" as="image" type="image/webp" imagesrcset="assets/dsc05400-480.webp 480w, assets/dsc05400-720.webp 720w, assets/dsc05400-1080.webp 1080w" imagesizes="max(100vw, 67vh)" media="(max-width: 767px)" fetchpriority="high">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="home.css">
+</head>
+<body class="home">
+  <header class="site-header">
+    <a href="./" class="brand"><img src="assets/logo-lockup-white.png" alt="A’abali Supper Club" width="613" height="382"></a>
+    <nav class="site-nav" aria-label="Sections">
+      <a href="#evening" data-f="evening-link" hidden>The evening</a>
+      <a href="#menu">Menu</a>
+      <a href="#dates">Dates</a>
+    </nav>
+    <a href="#next-table" class="header-link">Book a seat</a>
+  </header>
+
+  <main>
+    <!-- 1 · Opening scene. On scroll the photo closes into an arch (the room's own arch) and the cream page rises. -->
+    <section class="hero" aria-labelledby="hero-heading">
+      <div class="hero-stage">
+        <picture class="hero-photo">
+          <source media="(min-width: 768px)" type="image/webp" srcset="assets/dsc05399-1024.webp 1024w, assets/dsc05399-1440.webp 1440w, assets/dsc05399-2048.webp 2048w" sizes="max(100vw, 150vh)">
+          <source type="image/webp" srcset="assets/dsc05400-480.webp 480w, assets/dsc05400-720.webp 720w, assets/dsc05400-1080.webp 1080w" sizes="max(100vw, 67vh)">
+          <source media="(min-width: 768px)" srcset="assets/dsc05399.jpg">
+          <img src="assets/dsc05400.jpg" alt="A long candlelit table set for dinner, seen through an arch under strings of lights" fetchpriority="high" elementtiming="hero-photo">
+        </picture>
+        <div class="hero-copy">
+          <h1 id="hero-heading"><span>One long</span> <span><em>table.</em></span></h1>
+          <p class="hero-sub">A supper club in Dubai, hosted around one shared table.</p>
+          <a href="#next-table" class="btn btn-light">See the next dinner</a>
+        </div>
+        <a class="next-chip" href="#next-table" data-f="chip" hidden></a>
+        <p class="hero-flank" aria-hidden="true"><span>Supper club</span><span>Dubai</span></p>
+      </div>
+    </section>
+
+    <!-- 2 · The Next Table: quiet, typographic -->
+    <section id="next-table" class="nt" aria-labelledby="nt-heading">
+      <div class="nt-grid">
+        <div class="nt-when">
+          <p class="eyebrow">The Next Table</p>
+          <h2 id="nt-heading" class="nt-date">
+            <span class="nt-day" data-f="day"></span>
+            <span class="nt-month" data-f="month">Loading the next dinner…</span>
+          </h2>
+          <p class="nt-status" data-f="status" hidden></p>
+        </div>
+        <div class="nt-book" hidden>
+          <dl class="facts">
+            <div><dt>Time</dt><dd data-f="time"></dd></div>
+            <div><dt>Where</dt><dd data-f="venue"></dd></div>
+            <div><dt>Price</dt><dd data-f="price"></dd></div>
+            <div><dt>Seats</dt><dd data-f="left"></dd></div>
+          </dl>
+          <a class="btn btn-accent btn-block" data-f="reserve">Reserve seats</a>
+          <p class="sample-note">Development data. Dinner details are not yet confirmed.</p>
+        </div>
+      </div>
+      <figure class="nt-photo">
+        <!-- Fixed slot: DSC05431 (shows guests) only while approved, otherwise an approved substitute (/api/album). -->
+        <img data-slot="nextTable" sizes="(min-width: 900px) 72vw, 100vw" alt="" loading="lazy" hidden>
+        <figcaption>One sitting, one fixed menu, cooked for everyone at once.</figcaption>
+      </figure>
+    </section>
+
+    <!-- 3 · The host: warm, asymmetric, brand graphics -->
+    <section class="host-story" aria-labelledby="host-heading">
+      <img class="host-dots" src="assets/brand-dots.svg" alt="" loading="lazy">
+      <figure class="host-portrait">
+        <img src="assets/dsc05389.jpg" srcset="assets/dsc05389-480.webp 480w, assets/dsc05389-800.webp 800w, assets/dsc05389-1200.webp 1200w" sizes="(min-width: 900px) max(37vw, 59vh), 90vw" alt="The host smiling, holding two plates of baked pasta" loading="lazy">
+      </figure>
+      <div class="host-copy">
+        <p class="eyebrow">From the host</p>
+        <p class="slogan" lang="ar" dir="rtl">صنع بلمسة أريج</p>
+        <h2 id="host-heading">Made with Areej’s touch.</h2>
+        <p>A’abali is one evening, one table and one menu, cooked by the host and served to everyone at the same time. The dishes are the ones that come out when family visits: generous, shared and passed down the table.</p>
+        <p class="draft-note">Draft copy. The slogan is from the A’abali brand guide; the English line and this story are drafts for the host to confirm.</p>
+      </div>
+    </section>
+
+    <!-- 4 · The setting: the long table: dominant, dark -->
+    <section class="long-table" aria-labelledby="table-heading">
+      <img class="long-table-photo" src="assets/dsc05410.jpg" srcset="assets/dsc05410-480.webp 480w, assets/dsc05410-800.webp 800w, assets/dsc05410-1200.webp 1200w" sizes="max(100vw, 79vh)" alt="The long dinner table under strung lights, candles lit before guests arrive" loading="lazy">
+      <div class="long-table-copy">
+        <h2 id="table-heading">The table runs <em>the length of the room.</em></h2>
+        <div class="long-table-text">
+          <p class="eyebrow eyebrow-light" data-f="setting-venue">Dubai</p>
+          <p>Everyone sits along the same table under strung lights, so you may find yourself next to someone new. Once you’ve booked, the exact address, arrival time, parking and access details are on your private booking page, and the reminder the day before dinner repeats them.</p>
+          <p class="draft-note">Draft copy. The venue and room are confirmed for each dinner before launch.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 · The evening: a short photo sequence that stacks as you scroll -->
+    <section id="evening" class="evening" aria-labelledby="evening-heading" data-f="evening" hidden>
+      <div class="evening-intro">
+        <p class="eyebrow eyebrow-light">The evening</p>
+        <h2 id="evening-heading">From the first candle <em>to the last plate.</em></h2>
+      </div>
+      <!-- Filled from the host's photo album (/api/album): published photos, with guest/team permission where needed. -->
+      <ol class="frames" data-f="frames"></ol>
+    </section>
+
+    <!-- 6 · The menu: typographic list against a bleeding food photo -->
+    <section id="menu" class="menu" aria-labelledby="menu-heading">
+      <figure class="menu-photo">
+        <img src="assets/dsc05413.jpg" srcset="assets/dsc05413-480.webp 480w, assets/dsc05413-800.webp 800w, assets/dsc05413-1200.webp 1200w" sizes="(min-width: 900px) max(49vw, 61vh), max(100vw, 47vh)" alt="Rows of plates of stuffed vine leaves with lemon and pomegranate" loading="lazy">
+        <figcaption>From a past dinner</figcaption>
+      </figure>
+      <div class="menu-copy">
+        <p class="eyebrow" data-f="menu-label">The menu</p>
+        <h2 id="menu-heading" data-f="menu-heading">The menu</h2>
+        <ol class="menu-list" data-f="menu"></ol>
+        <p class="menu-empty" data-f="menu-empty" hidden>The menu for this dinner will be shared soon.</p>
+        <p class="fine">One fixed menu for the whole table. Tell us about allergies and dietary needs for each guest when you book.</p>
+      </div>
+    </section>
+
+    <section id="dates" class="upcoming" aria-labelledby="dates-heading">
+      <div class="wrap">
+        <p class="eyebrow">Upcoming</p>
+        <h2 id="dates-heading">Dinner dates</h2>
+        <ul class="date-list" data-f="dates"></ul>
+        <p class="dates-empty" data-f="dates-empty" hidden>No dinners are open for booking right now.</p>
+      </div>
+    </section>
+
+    <section id="questions" class="faq" aria-labelledby="faq-heading">
+      <div class="wrap faq-grid">
+        <div>
+          <p class="eyebrow">Questions</p>
+          <h2 id="faq-heading">Before you book</h2>
+          <p class="draft-note">Draft answers. The host confirms these before launch.</p>
+        </div>
+        <div class="faq-list">
+          <details>
+            <summary>Can I come on my own?</summary>
+            <p>Yes. Everyone sits at one long table, and plenty of guests come alone.</p>
+          </details>
+          <details>
+            <summary>What about allergies and dietary needs?</summary>
+            <p>The menu is fixed, so checkout asks about allergies and diet for each guest. The kitchen sees them before the dinner. If you’re unsure whether a dish suits you, ask before booking.</p>
+          </details>
+          <details>
+            <summary>How do I find the venue?</summary>
+            <p>As soon as your booking is confirmed, the exact address, arrival time, parking and access details are on your private Manage Booking page, linked from your confirmation email. We repeat them in a reminder email the day before dinner.</p>
+          </details>
+          <details>
+            <summary>Can I cancel?</summary>
+            <p data-f="policy"></p>
+          </details>
+          <details>
+            <summary>How many seats can I book?</summary>
+            <p data-f="seat-cap"></p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <img src="assets/logomark.png" alt="" width="40">
+      <p>A’abali Supper Club · Dubai</p>
+      <p class="muted">Instagram, WhatsApp and email links are added once the host confirms them.</p>
+    </div>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="home.js"></script>
+</body>
+</html>

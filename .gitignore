@@ -1,0 +1,26 @@
+node_modules/
+.wrangler/
+# Local credentials: never committed (see .dev.vars.example)
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+# This repository holds the app only. Project notes, tickets, specs, review evidence, design references and the
+# archive stay local.
+.claude/
+AGENTS.md
+CLAUDE.md
+PROGRESS.md
+WORKSPACE.md
+docs/
+tickets/
+review/
+archive/
+references/
+# Photos showing guests or team: permission isn't recorded yet, and this repository is public.
+public/photos/
+# Database dumps
+*.sql.gz
+*.dump
+*.backup

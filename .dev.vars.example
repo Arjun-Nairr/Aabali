@@ -1,0 +1,38 @@
+# Copy to .dev.vars (never commit .dev.vars). Values come from the Neon Console.
+# Project dashboard → Connect → "Pooled connection" string:
+DATABASE_URL=postgresql://USER:PASSWORD@ep-xxxx-pooler.REGION.aws.neon.tech/neondb?sslmode=require
+# Project → Branch → Auth → Configuration → Auth Base URL (ends in /neondb/auth):
+NEON_AUTH_URL=https://ep-xxxx.neonauth.REGION.aws.neon.tech/neondb/auth
+# Comma-separated Neon Auth user IDs allowed to manage dinners. The admin page shows your ID after you sign in.
+HOST_USER_IDS=
+# Disposable Neon branch for checks that replace whole tables (npm run verify:content). In the Neon Console:
+# Branches → Create branch (from your dev branch) → Connect → copy the Pooled connection string. Never the dev database.
+TEST_DATABASE_URL=
+# Ziina (Ticket 03). Token from https://ziina.com/business/connect (needs write_payment_intents).
+ZIINA_API_KEY=
+# Optional locally: the secret you register with POST /webhook. When set, unsigned webhooks are refused.
+ZIINA_WEBHOOK_SECRET=
+# Payments are Ziina test payments unless this is exactly "false" (production only).
+ZIINA_TEST=true
+# Ticket 07: confirmation email through Resend (https://resend.com/api-keys, "Sending access").
+RESEND_API_KEY=
+# Optional. Without a verified domain Resend sends only from onboarding@resend.dev to the account's own inbox.
+# EMAIL_FROM=A’abali Supper Club <bookings@your-verified-domain>
+# Signs private Manage Booking links. Any random string of 32+ characters, e.g.
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# Changing it invalidates every link already emailed.
+MANAGE_LINK_SECRET=
+# Origin used in emailed links (the production site URL when deployed).
+SITE_URL=http://localhost:8787
+# Ticket 08: simulated refunds (used when ZIINA_REFUNDS is not true): completed (default) | failed | pending.
+# SIMULATED_REFUND_OUTCOME=completed
+# Optional: host inbox for cancellation emails (Resend Free without a verified domain only reaches the account's own inbox).
+# HOST_NOTIFY_EMAIL=
+# Ticket 09: the scheduled job sends 24-hour reminders with RESEND_API_KEY and SITE_URL above (no extra settings).
+# Ticket 03: a payment starts only with ZIINA_TEST=true (test mode; live payments need owner approval after Ticket 13).
+# ZIINA_TEST=true
+# Ticket 03: cancellations paid through Ziina are refunded through Ziina (test mode) instead of simulated.
+# ZIINA_REFUNDS=true
+# Ticket 12: the owner-approved public preview sets PUBLIC_PREVIEW=true. Checkout then says payment is switched off
+# and the server refuses to start a payment, whatever ZIINA_TEST says. Leave unset for development.
+# PUBLIC_PREVIEW=true

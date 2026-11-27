@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reserve seats · A’abali Supper Club · Preview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Provisional type, as on the homepage: Fraunces only for page headings and the date numeral; Nunito for the rest. -->
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..800,100;1,9..144,300..800,100&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="checkout.css">
+</head>
+<body class="checkout co-flow">
+  <p class="preview-line" data-pay-on hidden>Development checkout: seats are really held for 15 minutes. Payments use Ziina test mode, so no money is charged.</p>
+
+  <header class="co-header">
+    <a href="./" class="co-brand"><img src="assets/logomark.png" alt="A’abali home" width="30"></a>
+    <ol class="steps" aria-label="Checkout steps">
+      <li data-step="0">Seats</li><li data-step="1">Guests</li><li data-step="2">Review</li>
+    </ol>
+  </header>
+
+  <form id="co" class="co-grid" novalidate>
+    <!-- The dinner: a card beside the step on desktop, a compact strip above it on phones. Filled by checkout.js. -->
+    <div class="co-side">
+      <aside class="co-dinner" aria-label="Your dinner" id="dinner-card" hidden>
+        <div class="co-arch"><img src="assets/dsc05399-1024.webp" alt="" width="1024" height="683"></div>
+        <div class="co-who">
+          <p class="eyebrow">Your dinner</p>
+          <p class="co-date"><span class="co-day" id="d-day"></span><span id="d-date"></span></p>
+          <p class="co-short" id="d-short"></p>
+          <button type="button" class="link co-change" data-go="0" hidden>Change date or seats</button>
+        </div>
+        <dl class="co-facts">
+          <div><dt>Time</dt><dd id="d-time"></dd></div>
+          <div><dt>Where</dt><dd id="d-venue"></dd></div>
+          <div><dt>Seats</dt><dd id="d-seats"></dd></div>
+        </dl>
+      </aside>
+
+      <!-- Total and the one action: in the card on desktop, fixed to the bottom of the screen on phones -->
+      <div class="co-bar">
+        <div class="co-sum">
+          <strong id="sum-total"></strong>
+          <span id="sum-line"></span>
+          <span id="hold" class="hold" hidden></span>
+        </div>
+        <button type="submit" class="btn btn-accent" id="next" disabled>Continue</button>
+        <p class="co-bar-terms" id="bar-terms" hidden></p>
+      </div>
+      <p class="co-terms-mini" id="d-terms"></p>
+    </div>
+
+    <div class="co-main">
+      <p id="notice" class="notice" role="alert" tabindex="-1" hidden></p>
+      <p class="notice" data-pay-off hidden>Booking opens soon. Payment is switched off on this preview, so a booking can’t be completed yet. You can look through the steps; any seats you hold are released after 15 minutes.</p>
+
+      <!-- Step 1 · Seats -->
+      <section class="panel" data-panel="0">
+        <p class="eyebrow">Reserve seats</p>
+        <h1 tabindex="-1">Pick your <em>evening.</em></h1>
+        <p class="lede" id="venue-line"></p>
+        <fieldset class="group">
+          <legend class="label">Choose a date</legend>
+          <div id="dates" class="dates"></div>
+        </fieldset>
+        <fieldset class="group">
+          <legend class="label">How many seats</legend>
+          <div class="stepper-row">
+            <div class="stepper">
+              <button type="button" id="minus" aria-label="Remove a seat">−</button>
+              <output id="qty" aria-live="polite">2</output>
+              <button type="button" id="plus" aria-label="Add a seat">+</button>
+            </div>
+            <p class="fine" id="qty-note"></p>
+          </div>
+        </fieldset>
+        <p class="hold-note group">Continue holds your seats for <strong>15 minutes</strong> while you add the guests. If payment isn’t completed in time, they go back on sale.</p>
+      </section>
+
+      <!-- Step 2 · Guests -->
+      <section class="panel" data-panel="1" hidden>
+        <p class="eyebrow">Who’s coming</p>
+        <h1 tabindex="-1" id="guests-title">Your seats <em>at the table.</em></h1>
+        <p class="lede">The menu is fixed, so allergies and diets are collected for each guest and go straight to the kitchen.</p>
+        <div class="card">
+          <p class="label">Your details</p>
+          <div class="co-row2">
+            <label class="field">Full name<input name="bookerName" autocomplete="name" required></label>
+            <label class="field">Mobile (WhatsApp)<input name="bookerPhone" type="tel" autocomplete="tel" placeholder="+971" required></label>
+          </div>
+          <label class="field field-last">Email<input name="bookerEmail" type="email" autocomplete="email" required>
+            <span class="fine">Your receipt and private booking link go here.</span></label>
+        </div>
+        <p class="fine table-note"><span id="table-label"></span> One card per seat. You can book seats without attending.</p>
+        <div id="guests"></div>
+      </section>
+
+      <!-- Step 3 · Review and pay -->
+      <section class="panel" data-panel="2" hidden>
+        <p class="eyebrow">Review and pay</p>
+        <h1 tabindex="-1">Check the table<span data-pay-on hidden>, <em>then pay.</em></span><span data-pay-off hidden>.</span></h1>
+        <p class="lede" data-pay-on hidden>Nothing is charged until Ziina’s secure checkout. This is Ziina test mode, so no money moves.</p>
+        <p class="lede" data-pay-off hidden>Payment is switched off on this preview, so this is where it ends for now.</p>
+        <div class="rv">
+          <div class="rv-head"><h2>Booked by</h2><button type="button" class="link" data-go="1" aria-label="Change your details">Change</button></div>
+          <p id="rv-booker"></p>
+        </div>
+        <div class="rv">
+          <div class="rv-head"><h2>Guests</h2><button type="button" class="link" data-go="1" aria-label="Change the guests">Change</button></div>
+          <ul id="rv-guests" class="rv-guests"></ul>
+        </div>
+        <div class="terms" id="terms">
+          <p class="label">Cancellation terms</p>
+          <p class="terms-deadline" id="rv-deadline"></p>
+          <p id="policy"></p>
+        </div>
+        <p class="fine" data-pay-on hidden>Paid in full, in AED, on Ziina’s secure checkout. The exact address and parking appear on your private Manage Booking page once you’ve paid.</p>
+        <p class="fine" data-pay-off hidden>Payment opens once booking launches. Seats will be paid in full, in AED, at booking.</p>
+      </section>
+    </div>
+  </form>
+
+  <script src="data.js"></script>
+  <script src="checkout.js"></script>
+</body>
+</html>

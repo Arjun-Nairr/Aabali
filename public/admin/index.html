@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Host · A’abali</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body class="host">
+  <!-- Loading, sign in and "not the host" share a simple centred page -->
+  <div id="gate">
+    <header class="co-header">
+      <a href="../" class="co-brand"><img src="../assets/logomark.png" alt="A’abali home" width="28"></a>
+      <p class="host-who"><span data-who></span> <button type="button" class="link" data-signout hidden>Sign out</button></p>
+    </header>
+    <main class="host-main">
+      <p id="loading" class="muted">Loading…</p>
+
+      <section id="signin" hidden>
+        <h1 tabindex="-1">Host sign in</h1>
+        <form id="auth-form" class="group">
+          <label class="field" id="name-field" hidden>Your name<input name="name" autocomplete="name"></label>
+          <label class="field">Email<input name="email" type="email" autocomplete="username" required></label>
+          <label class="field">Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+          <p class="form-error" id="auth-error" role="alert"></p>
+          <button class="btn btn-accent btn-block" id="auth-submit">Sign in</button>
+        </form>
+        <p class="fine"><button type="button" class="link" id="auth-mode">Setting up for the first time? Create the host account (only approved host accounts can open the dashboard)</button></p>
+      </section>
+
+      <section id="denied" hidden>
+        <h1 tabindex="-1">This account can’t manage dinners</h1>
+        <p class="lede">You are signed in, but this account isn’t on the host list.</p>
+        <p class="group">To make it the host account, add this user ID to <code>HOST_USER_IDS</code> in <code>.dev.vars</code>, then restart the local server:</p>
+        <p><code id="user-id" class="user-id"></code></p>
+      </section>
+    </main>
+  </div>
+
+  <!-- Host dashboard: sidebar on laptop, compact menu on phone -->
+  <div id="dash" class="dash" hidden>
+    <aside class="side">
+      <div class="side-top">
+        <a href="../" class="side-brand"><img src="../assets/logomark.png" alt="" width="26"><span>A’abali <small>Host</small></span></a>
+        <button type="button" class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">
+          <span class="visually-hidden">Menu, current view:</span> <span id="nav-current">Bookings</span>
+        </button>
+      </div>
+      <nav id="nav" class="nav" aria-label="Host dashboard">
+        <p class="nav-group" id="nav-dinner">Selected dinner</p>
+        <ul aria-labelledby="nav-dinner">
+          <li><a href="#bookings">Bookings</a></li>
+          <li><a href="#kitchen">Kitchen</a></li>
+          <li><a href="#details">Dinner details</a></li>
+          <li><a href="#menu">Menu</a></li>
+        </ul>
+        <p class="nav-group" id="nav-site">Whole site</p>
+        <ul aria-labelledby="nav-site">
+          <li><a href="#album">Photo album</a></li>
+        </ul>
+        <div class="side-foot">
+          <span data-who></span>
+          <a href="../">View the site</a>
+          <button type="button" class="link" data-signout>Sign out</button>
+        </div>
+      </nav>
+    </aside>
+
+    <main class="work">
+      <!-- Shown on dinner-specific views. Locked while the dinner editor is saving. -->
+      <div class="dinner-bar" id="dinner-bar">
+        <label class="field" for="pick">Dinner</label>
+        <div class="dinner-bar-row">
+          <select id="pick"></select>
+          <span class="badge" id="pick-status"></span>
+          <button type="button" class="link" id="new">New dinner</button>
+        </div>
+      </div>
+
+      <section id="view-bookings" class="view" hidden>
+        <div class="view-head">
+          <h1 tabindex="-1">Bookings</h1>
+          <button type="button" class="link" id="bookings-refresh">Refresh</button>
+        </div>
+        <form id="find" class="find" role="search" aria-label="Find a booking by reference">
+          <label class="field">Find a booking <span class="opt">the reference a guest quotes, e.g. AB-3E9C303B</span>
+            <span class="find-row"><input name="ref" autocomplete="off" spellcheck="false" placeholder="AB-…"><button class="btn btn-ghost">Find</button></span></label>
+          <p class="fine" id="find-msg" role="status"></p>
+        </form>
+        <div id="bookings-body"></div>
+        <section id="cash-body" class="cash" aria-label="Dinner cash"></section>
+      </section>
+
+      <section id="view-kitchen" class="view" hidden>
+        <div class="view-head">
+          <h1 tabindex="-1">Kitchen</h1>
+          <button type="button" class="link" id="kitchen-refresh">Refresh</button>
+        </div>
+        <div id="kitchen-body"></div>
+      </section>
+
+      <section id="view-details" class="view" hidden>
+        <div class="view-head"><h1 tabindex="-1" id="editor-title">Dinner details</h1></div>
+        <dl class="facts" id="summary"></dl>
+        <form id="editor" class="group" novalidate>
+          <fieldset id="editor-fields">
+            <legend class="visually-hidden">Dinner details</legend>
+            <div class="row2">
+              <label class="field">Date<input name="date" type="date" required></label>
+              <label class="field">Start time (Dubai)<input name="time" type="time" required></label>
+            </div>
+            <label class="field">Venue name or area <span class="opt">shown publicly</span><input name="venue" maxlength="200" aria-describedby="venue-help"></label>
+            <p class="fine" id="venue-help">For example “Mishka, Al Quds”. Keep the street address for the private field below.</p>
+            <label class="field">Exact address <span class="opt">private, for confirmed guests</span><input name="address" maxlength="300" aria-describedby="address-help"></label>
+            <p class="fine" id="address-help">Shown in Manage Booking and sent in the 24-hour reminder. Reminders wait until it’s added.</p>
+            <div class="row2">
+              <label class="field">Capacity (seats)<input name="capacity" type="number" min="1" max="500" step="1" required></label>
+              <label class="field">Price per seat (AED)<input name="price" inputmode="decimal" pattern="\d{1,6}(\.\d{1,2})?" required></label>
+            </div>
+            <label class="field">Arrival details <span class="opt">private, sent to guests after booking</span><textarea name="arrivalDetails" rows="4" maxlength="4000"></textarea></label>
+          </fieldset>
+          <p class="fine" id="edit-draft" hidden>Unsaved changes. They stay here if you switch dinners, until you save them.</p>
+          <p class="form-error" id="edit-error" role="alert"></p>
+          <p class="form-ok" id="edit-ok" role="status"></p>
+          <div class="row2">
+            <button class="btn btn-ghost" id="save">Save</button>
+            <button type="button" class="btn btn-accent" id="publish">Publish</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="view-menu" class="view" hidden>
+        <div class="view-head"><h1 tabindex="-1">Menu</h1></div>
+        <p class="fine" id="menu-none" hidden>Save the new dinner first, then add its menu.</p>
+        <!-- Ticket 05: per-dinner menu. Rows and the confirmed flag are saved together. -->
+        <form id="menu-form" novalidate hidden>
+          <p class="fine" id="menu-for"></p>
+          <fieldset id="menu-fields">
+            <legend class="visually-hidden">Dishes</legend>
+            <ol id="menu-rows" class="edit-rows"></ol>
+            <p class="fine" id="menu-empty" hidden>No dishes yet. The homepage says the menu will be shared soon.</p>
+            <p><button type="button" class="link" id="menu-add">Add a dish</button></p>
+            <label class="check"><input type="checkbox" id="menu-confirmed"> Menu confirmed. Shown as “The menu”; until then the homepage labels it “Sample menu”.</label>
+          </fieldset>
+          <p class="form-error" id="menu-error" role="alert"></p>
+          <p class="form-ok" id="menu-ok" role="status"></p>
+          <button class="btn btn-ghost" id="menu-save">Save menu</button>
+        </form>
+      </section>
+
+      <section id="view-album" class="view" hidden>
+        <div class="view-head"><h1 tabindex="-1">Photo album</h1><span class="badge badge-site">Site-wide</span></div>
+        <p class="lede">One album for the whole site, not tied to a dinner. It fills “The evening” on the homepage, in this order. The first 8 eligible photos appear: published, and, if they show guests or team members, only once their permission is confirmed. Image files of photos with people are only served while permission is confirmed; you can always preview them here.</p>
+        <!-- Ticket 05: photo album, chosen from the supplied photography. -->
+        <div id="album-load" hidden>
+          <p class="form-error" id="album-load-msg" role="alert"></p>
+          <button type="button" class="btn btn-ghost" id="album-retry">Try again</button>
+        </div>
+        <form id="album-form" novalidate>
+          <fieldset id="album-fields">
+            <legend class="visually-hidden">Album photos</legend>
+            <ol id="album-rows" class="edit-rows"></ol>
+            <h2 class="label">Fixed homepage photo with guests</h2>
+            <ol id="fixed-rows" class="edit-rows"></ol>
+            <h2 class="label">Add from the supplied photos</h2>
+            <ul id="library" class="library"></ul>
+          </fieldset>
+          <p class="form-error" id="album-error" role="alert"></p>
+          <p><button type="button" class="link" id="album-reload" hidden>Reload the latest album</button></p>
+          <p class="form-ok" id="album-ok" role="status"></p>
+          <button class="btn btn-ghost" id="album-save">Save album</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script src="../data.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>

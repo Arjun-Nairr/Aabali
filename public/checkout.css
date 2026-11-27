@@ -1,0 +1,152 @@
+/* Checkout (owner-approved concept, Ticket 12 correction block). Loaded only by checkout.html, on top of styles.css,
+   so the receipt and Manage Booking pages keep their own look. Same tokens as the homepage: cream surface, near-black
+   ink, A’abali red for the one action and selected states. Fraunces only for page headings, the small italic eyebrow
+   and the date numeral; Nunito for everything else. Layout: phone first (dinner strip on top, total and action fixed
+   at the bottom); from 1,000 px the dinner card sits beside the step and carries the total and the action. */
+.co-flow {
+  --card: #fbf8f3;
+  --display: "Fraunces", "Iowan Old Style", Georgia, serif;
+}
+.co-flow .co-header { padding: 16px clamp(20px, 4vw, 64px); }
+.co-flow .steps { gap: 0; align-items: center; font-size: 14px; }
+.co-flow .steps li { padding: 4px 0; border: 0; }
+.co-flow .steps li::before { content: "0" counter(s) " "; font-weight: 800; font-size: 13px; }
+.co-flow .steps li + li { margin-left: 10px; padding-left: 28px; background: linear-gradient(var(--line), var(--line)) left center / 18px 1px no-repeat; }
+.co-flow .steps li[aria-current] { font-weight: 800; color: var(--ink); }
+.co-flow .steps li[aria-current]::before { color: var(--accent); }
+
+/* Grid: phone = one column; desktop = step + dinner card */
+.co-grid { display: block; padding-bottom: 150px; }
+.co-flow .co-main { max-width: none; margin: 0; padding: 24px 20px 0; }
+.co-flow .co-main > .notice:first-child { margin-top: 0; }
+
+/* Headings: the homepage's display serif */
+.co-flow .eyebrow { font: italic 400 18px/1.3 var(--display); color: var(--muted); margin: 0 0 6px; font-variation-settings: "SOFT" 100; }
+.co-flow .co-main h1 { font: 340 clamp(36px, 5vw, 60px)/1.02 var(--display); letter-spacing: -0.025em; margin: 0 0 12px; font-variation-settings: "SOFT" 100; }
+.co-flow h1 em { font-style: italic; font-weight: 300; }
+.co-flow .lede { max-width: 48ch; margin: 0 0 8px; }
+.co-flow .rv h2 { font-size: 18px; font-weight: 800; }
+
+/* One quiet entrance per step, and a short reveal for the diet note; none with reduced motion */
+@media (prefers-reduced-motion: no-preference) {
+  .co-flow .panel:not([hidden]) { animation: co-rise .32s cubic-bezier(.2, .7, .2, 1) both; }
+  @keyframes co-rise { from { opacity: 0; transform: translateY(10px); } }
+  .co-flow .note-required { animation: co-open .22s ease-out both; }
+  @keyframes co-open { from { opacity: .4; transform: translateY(-4px); } }
+  .co-flow input, .co-flow select { transition: border-color .15s, box-shadow .15s; }
+}
+
+/* Seats */
+.co-flow .dates { border-top: 1px solid var(--ink); }
+.co-flow .date { position: relative; grid-template-columns: 1fr auto; padding: 18px 16px 18px 14px; }
+.co-flow .date input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.co-flow .date strong { font-size: 19px; font-weight: 700; line-height: 1.25; }
+.co-flow .date small { font-size: 15px; }
+.co-flow .date-price { font-weight: 700; }
+.co-flow .date:has(input:checked) { background: var(--card); }
+.co-flow .date:last-child { border-bottom: 1px solid var(--line); }
+.co-flow .stepper { border-color: var(--ink); border-radius: 99px; background: var(--card); }
+.co-flow .stepper button { width: 52px; height: 52px; border-radius: 99px; font-weight: 400; font-size: 26px; }
+.co-flow .stepper output { min-width: 40px; font-size: 22px; font-weight: 800; }
+.co-flow .stepper-row { flex-wrap: wrap; }
+.co-flow .hold-note { padding: 14px 16px; border: 0; background: var(--card); border-radius: 4px; font-size: 15px; color: var(--muted); }
+.co-flow .hold-note strong { color: var(--ink); }
+
+/* Fields and cards */
+.co-flow input:not([type=checkbox]):not([type=radio]), .co-flow select { min-height: 50px; padding: 0 14px; background: #fff; border-radius: 4px; }
+.co-flow input:focus-visible, .co-flow select:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgb(225 37 27 / .3); }
+.co-flow .card { margin-top: 24px; padding: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+.co-flow .card .label { margin-bottom: 14px; }
+.co-flow .field-last { margin-bottom: 0; }
+.co-row2 { display: grid; gap: 0 16px; }
+.table-note { margin: 28px 0 0; }
+.table-note span { color: var(--ink); font-weight: 800; }
+
+/* Guest cards */
+.co-flow .seat { margin-top: 16px; padding: 20px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+.co-flow .seat > legend { float: left; width: 100%; margin: 0 0 14px; padding: 0; }
+.co-flow .seat > legend + * { clear: both; }
+.seat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.co-flow .seat h2 { display: flex; align-items: baseline; gap: 10px; font-size: 20px; font-weight: 800; min-width: 0; }
+.seat-no { color: var(--accent); font-size: 15px; font-weight: 800; letter-spacing: .08em; }
+.seat-name { overflow-wrap: anywhere; }
+.seat-name.empty { color: var(--muted); font-weight: 600; }
+.me { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.me input { width: 18px; height: 18px; margin: 0; accent-color: var(--ink); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; padding: 0; border: 0; min-width: 0; }
+.chips legend { float: left; width: 100%; padding: 0; margin-bottom: 8px; font-weight: 600; font-size: 15px; }
+.chip { position: relative; }
+.chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.chip span { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 16px; border: 1px solid var(--field); border-radius: 99px; background: #fff; font-size: 15px; }
+.chip input:checked + span { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 700; }
+.chip input:checked + span::before { content: "✓"; font-size: 13px; }
+.chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.note-required { padding-left: 12px; border-left: 3px solid var(--accent); }
+
+/* Review */
+.co-flow .rv { padding: 18px 0; }
+.co-flow .rv:last-of-type { border-bottom: 0; }
+.co-flow .rv-guests li { display: grid; gap: 6px; padding: 14px 0; }
+.co-flow .rv-guests li + li { border-top: 1px dashed var(--line); }
+.co-flow .rv-guests strong { font-weight: 800; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag { display: inline-block; padding: 2px 10px; border: 1px solid var(--line); border-radius: 99px; background: #fff; font-size: 13px; font-weight: 700; }
+.tag-alert { background: var(--ink); border-color: var(--ink); color: #fff; }
+.tag-note { font-weight: 600; max-width: 100%; overflow-wrap: anywhere; }
+.terms { margin: 8px 0 12px; padding: 18px 20px; border: 1px solid var(--ink); border-radius: 6px; background: var(--card); scroll-margin-top: 24px; }
+.terms .label { margin: 0 0 6px; }
+.terms p { margin: 6px 0 0; }
+.terms-deadline { font-size: 20px; font-weight: 800; line-height: 1.3; }
+
+/* The dinner, phones: a compact strip above the step */
+.co-dinner { display: grid; grid-template-columns: 72px 1fr; gap: 14px; align-items: center; padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+.co-arch { width: 72px; height: 88px; overflow: hidden; border-radius: 36px 36px 0 0; background: #15110d; }
+.co-arch img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 42%; }
+.co-who { min-width: 0; }
+.co-dinner .eyebrow { font-size: 15px; margin: 0; }
+.co-date { margin: 0; font-weight: 700; font-size: 17px; line-height: 1.25; }
+.co-day { display: none; }
+.co-short { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
+.co-change { font-size: 14px; padding: 2px 0; }
+.co-facts, .co-terms-mini { display: none; }
+
+/* Total and action, phones: fixed to the bottom */
+.co-flow .co-bar { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: center; }
+.co-flow .co-sum { display: grid; grid-template-columns: none; gap: 0; max-width: none; margin: 0; }
+.co-flow .co-sum strong { font-size: 24px; font-weight: 800; line-height: 1.1; }
+.co-flow .co-sum span:first-of-type, #sum-line { color: var(--muted); font-size: 13px; }
+.co-flow .hold { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 700; font-size: 13px; }
+.co-flow .hold::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.co-flow .co-bar .btn { width: auto; max-width: none; margin: 0; padding: 0 24px; }
+.co-bar-terms { grid-column: 1 / -1; margin: 0; font-size: 13px; color: var(--muted); }
+.co-bar-terms a { color: var(--ink); font-weight: 700; }
+
+@media (min-width: 640px) { .co-row2 { grid-template-columns: 1fr 1fr; } }
+
+/* Desktop: the dinner card beside the active step, carrying the total and the action */
+@media (min-width: 1000px) {
+  .co-grid { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: clamp(40px, 6vw, 96px); max-width: 1240px; margin: 0 auto;
+    padding: 48px clamp(20px, 4vw, 64px) 96px; align-items: start; }
+  .co-flow .co-main { grid-column: 1; grid-row: 1; padding: 0; }
+  .co-side { grid-column: 2; grid-row: 1; position: sticky; top: 24px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); overflow: hidden; }
+  .co-dinner { display: block; padding: 0; border: 0; background: none; }
+  .co-arch { width: auto; height: 220px; margin: 20px 20px 0; border-radius: 180px 180px 0 0; }
+  .co-who { padding: 20px 24px 0; }
+  .co-dinner .eyebrow { font-size: 16px; }
+  .co-day { display: block; font: 300 84px/.85 var(--display); letter-spacing: -0.05em; margin-bottom: 6px; font-variation-settings: "SOFT" 100; }
+  .co-short { display: none; }
+  .co-facts { display: block; margin: 16px 24px 0; border-top: 1px solid var(--ink); }
+  .co-facts div { display: grid; grid-template-columns: 72px 1fr; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .co-facts dt { color: var(--muted); }
+  .co-facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+  .co-terms-mini { display: block; margin: 0 24px; padding: 14px 0 22px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
+  .co-terms-mini:empty { display: none; }
+  .co-terms-mini b { color: var(--ink); }
+  .co-flow .co-bar { position: static; display: block; padding: 18px 24px 20px; border: 0; background: none; }
+  .co-flow .co-sum { grid-template-columns: 1fr auto; align-items: baseline; }
+  .co-flow .co-sum strong { grid-column: 2; grid-row: 1; font-size: 30px; }
+  #sum-line { grid-column: 1; grid-row: 1; font-size: 15px; }
+  .co-flow .hold { grid-column: 1 / -1; margin-top: 2px; }
+  .co-flow .co-bar .btn { width: 100%; margin-top: 14px; }
+  .co-bar-terms { display: none; }
+}

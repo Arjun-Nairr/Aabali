@@ -1,0 +1,1532 @@
+// A’abali Worker: serves /api/*; everything else is a static file from public/.
+import { neon } from "@neondatabase/serverless";
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+const err = (status, message) => json({ error: message }, status);
+
+// Columns safe to show anyone. Arrival details stay private until booking (spec).
+const PUBLIC_COLS = "id, starts_at, venue, capacity, price_fils";
+// Ticket 12: `venue` is the public label (venue name or area); `address` (exact address) and `arrival_details`
+// (arrival time, parking, access) are private: admin, the buyer's Manage Booking page and the arrival emails only.
+const ADMIN_COLS = "id, starts_at, venue, address, capacity, price_fils, arrival_details, status, created_at, updated_at";
+
+// Seats taken on dinner `d`: confirmed bookings plus holds that have not expired.
+// Expired holds drop out by time alone, so capacity is released without a cleanup job.
+const TAKEN = `(select coalesce(sum(b.seats), 0) from bookings b where b.dinner_id = d.id
+  and (b.status = 'confirmed' or (b.status = 'held' and b.hold_expires_at > now())))`;
+
+const SEAT_CAP = 6;
+const HOLD_MINUTES = 15;
+const ALLERGENS = ["Nuts", "Dairy", "Gluten", "Shellfish", "Egg", "Sesame"];
+const DIETS = ["No restriction", "Vegetarian", "Vegan", "Pescatarian", "Halal only", "Other (add a note)"];
+const OTHER_DIET = DIETS.at(-1); // needs a non-blank note
+// Ticket 12: one switch for whether a payment may start. PUBLIC_PREVIEW=true (the owner-approved preview) always turns
+// payments off; otherwise they start only in Ziina test mode until live payments are approved after Ticket 13.
+const paymentsOpen = (env) => env.ZIINA_TEST === "true" && env.PUBLIC_PREVIEW !== "true";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    try {
+      // `return await` keeps rejections from these handlers inside this try/catch.
+      if (path.startsWith("/photos/")) return await servePhoto(req, env, url);
+      if (path.startsWith("/api/auth/")) return await proxyAuth(req, env, url);
+
+      // What checkout needs to know before it offers Pay (no database read).
+      if (path === "/api/config" && req.method === "GET") return json({ payments: paymentsOpen(env), preview: env.PUBLIC_PREVIEW === "true" });
+
+      const sql = neon(env.DATABASE_URL);
+
+      if (path === "/api/dinners" && req.method === "GET") {
+        // Published and upcoming only; seats left counts confirmed bookings and live holds.
+        const rows = await sql.query(
+          `select ${PUBLIC_COLS}, greatest(d.capacity - ${TAKEN}, 0)::int as seats_left, d.menu_confirmed,
+                  coalesce((select json_agg(json_build_object('course', m.course, 'name', m.name, 'description', m.description)
+                                            order by m.position) from menu_items m where m.dinner_id = d.id), '[]') as menu
+           from dinners d where status = 'published' and starts_at > now() order by starts_at`,
+        );
+        return json(rows.map((d) => ({ ...publicDinner(d), seatsLeft: d.seats_left, menu: d.menu, menuConfirmed: d.menu_confirmed })));
+      }
+
+      if (path === "/api/album" && req.method === "GET") return json(await publicAlbum(sql));
+      if (path.startsWith("/api/holds")) return await holds(req, path, sql, env, url);
+      if (path === "/api/ziina/webhook" && req.method === "POST") return await ziinaWebhook(req, sql, env);
+      if (path === "/api/manage" && req.method === "GET") return await manageBooking(req, sql, env);
+      if (path === "/api/manage/cancel" && req.method === "POST") return await cancelBooking(req, sql, env, url, ctx);
+      if (path === "/api/feedback" && (req.method === "GET" || req.method === "POST")) return await feedback(req, sql, env, url);
+
+      if (path.startsWith("/api/admin/")) {
+        const user = await sessionUser(req, env);
+        if (!user) return err(401, "Sign in required");
+        if (!isHost(user, env)) return err(403, "This account is not authorised to manage dinners");
+        if (req.method !== "GET" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
+        return await admin(req, path, sql, user);
+      }
+
+      return err(404, "Not found");
+    } catch (e) {
+      console.error(e);
+      return err(500, "Server error");
+    }
+  },
+
+  // Safety net for closed tabs and missed webhooks: re-read unresolved payments from Ziina.
+  // ponytail: every 30 min keeps Neon's free compute mostly asleep; tighten if confirmations need to be faster
+  // without webhooks.
+  async scheduled(_event, env) {
+    const sql = neon(env.DATABASE_URL);
+    if (env.CONFIRMATION_TEST_SCOPE) return sendDueConfirmations(sql, env, env.CONFIRMATION_TEST_SCOPE);
+    await reconcile(sql, env); // confirms paid bookings and sends their confirmation (settle)
+    // Ticket 03: retries confirmations settlement already attempted. Checks that scope the scheduled job (Tickets
+    // 08-09 scopes) skip it, so they never touch other development bookings' confirmations, unless they name their
+    // own dinners' venue in CONFIRMATION_RETRY_VENUE (checks only), which limits the retry to those dinners.
+    const venue = env.CONFIRMATION_RETRY_VENUE || null;
+    if (venue || (!env.REMINDER_TEST_SCOPE && !env.REFUND_TEST_SCOPE)) await sendDueConfirmations(sql, env, null, venue);
+    await processRefunds(sql, env); // Ticket 08: look again at refunds the (simulated) provider left pending
+    await sendDueHostCancellations(sql, env); // Ticket 08: retry host cancellation emails that failed or went unanswered
+    await sendDueReminders(sql, env); // Ticket 09: 24-hour reminders
+    await sendDueFeedback(sql, env); // Ticket 10: post-dinner survey emails
+  },
+};
+
+async function admin(req, path, sql, user) {
+  if (path === "/api/admin/me" && req.method === "GET") return json({ id: user.id, email: user.email });
+
+  if (path === "/api/admin/dinners" && req.method === "GET") {
+    const rows = await sql.query(
+      `select ${ADMIN_COLS}, menu_confirmed,
+              coalesce((select json_agg(json_build_object('course', m.course, 'name', m.name, 'description', m.description)
+                                        order by m.position) from menu_items m where m.dinner_id = dinners.id), '[]') as menu
+       from dinners order by starts_at`);
+    return json(rows.map((d) => ({ ...adminDinner(d), menu: d.menu, menuConfirmed: d.menu_confirmed })));
+  }
+
+  if (path === "/api/admin/dinners" && req.method === "POST") {
+    const v = validate(await req.json().catch(() => null));
+    if (v.error) return err(400, v.error);
+    const [row] = await sql.query(
+      `insert into dinners (starts_at, venue, address, capacity, price_fils, arrival_details)
+       values ($1, $2, $3, $4, $5, $6) returning ${ADMIN_COLS}`,
+      [v.startsAt, v.venue, v.address, v.capacity, v.priceFils, v.arrivalDetails],
+    );
+    return json(adminDinner(row), 201);
+  }
+
+  const mm = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/menu$/);
+  if (mm && req.method === "PUT") return saveMenu(sql, mm[1], await req.json().catch(() => null));
+
+  // Ticket 10: mark or undo a whole-group no-show
+  const ns = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings\/([0-9a-f-]{36})\/no-show$/);
+  if (ns && req.method === "POST" && UUID.test(ns[1]) && UUID.test(ns[2])) return setNoShow(req, sql, ns[1], ns[2]);
+
+  // Find a booking by the reference a guest quotes ("AB-3E9C303B", any case, with or without "AB-").
+  if (path === "/api/admin/bookings" && req.method === "GET") {
+    const hex = (new URL(req.url).searchParams.get("ref") ?? "").trim().toLowerCase().replace(/^ab-?/, "");
+    if (!/^[0-9a-f]{8}$/.test(hex)) return err(400, "Enter the 8-character reference, like AB-3E9C303B");
+    const rows = await sql.query(
+      `select b.id, b.dinner_id, b.status, b.booker_name from bookings b
+       where b.id::text like $1 and b.status in ('confirmed', 'cancelled', 'held') order by b.created_at`, [`${hex}%`]);
+    return json(rows.map((b) => ({ id: b.id, reference: bookingRef(b.id), dinnerId: b.dinner_id, status: b.status, bookerName: b.booker_name })));
+  }
+
+  const bm = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings$/);
+  if (bm && req.method === "GET") return dinnerBookings(sql, bm[1]);
+
+  // Ticket 11: GET .../cash, POST .../expenses, PUT and DELETE .../expenses/:id
+  const cm = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/(cash|expenses)(?:\/([0-9a-f-]{36}))?$/);
+  if (cm) return dinnerCash(req, sql, cm[1], cm[2], cm[3]);
+
+  if (path === "/api/admin/album" && req.method === "GET") return json(await adminAlbum(sql));
+  if (path === "/api/admin/album" && req.method === "PUT") return saveAlbum(sql, await req.json().catch(() => null));
+
+  const m = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})(\/publish)?$/);
+  if (m && req.method === "PUT" && !m[2]) {
+    const v = validate(await req.json().catch(() => null));
+    if (v.error) return err(400, v.error);
+    return updateDinner(sql, m[1], v, null);
+  }
+
+  // Publish / unpublish. The dashboard sends the form's current values with it, so the values saved and the
+  // status change happen in one UPDATE: unsaved edits are never discarded and stale values are never published.
+  if (m && req.method === "POST" && m[2]) {
+    const body = await req.json().catch(() => null);
+    if (typeof body?.published !== "boolean") return err(400, "Send { published: true | false }");
+    let v = {};
+    if (body.dinner !== undefined) {
+      v = validate(body.dinner);
+      if (v.error) return err(400, v.error);
+    }
+    return updateDinner(sql, m[1], v, body.published ? "published" : "draft");
+  }
+
+  return err(404, "Not found");
+}
+
+// Save (status = null keeps the current status) and Publish/Unpublish share this. Same locking protocol as hold
+// creation: lock the dinner row first, then count seats taken in a later statement (fresh snapshot after the lock),
+// so a capacity cut and a new hold can never both succeed past capacity. Publishing also needs a future start time.
+// Nothing is written unless every check passes; the dashboard keeps the host's edits on any refusal.
+async function updateDinner(sql, id, v, status) {
+  const [, updated, [diag]] = await sql.transaction((tx) => [
+    tx.query("select id from dinners where id = $1 for update", [id]),
+    tx.query(
+      `update dinners d set
+         starts_at = coalesce($3::timestamptz, d.starts_at), venue = coalesce($4, d.venue), capacity = coalesce($5::int, d.capacity),
+         price_fils = coalesce($6::int, d.price_fils), arrival_details = coalesce($7, d.arrival_details), address = coalesce($8, d.address),
+         status = coalesce($2::text, d.status), updated_at = now()
+       where d.id = $1
+         and ($2::text is distinct from 'published' or coalesce($3::timestamptz, d.starts_at) > now())
+         and coalesce($5::int, d.capacity) >= ${TAKEN}
+       returning ${ADMIN_COLS}`,
+      [id, status, v.startsAt ?? null, v.venue ?? null, v.capacity ?? null, v.priceFils ?? null, v.arrivalDetails ?? null, v.address ?? null],
+    ),
+    tx.query(
+      `select coalesce($2::timestamptz, d.starts_at) > now() as future, ${TAKEN}::int as taken from dinners d where d.id = $1`,
+      [id, v.startsAt ?? null],
+    ),
+  ]);
+  if (updated.length) return json(adminDinner(updated[0]));
+  if (!diag) return err(404, "Dinner not found");
+  if (status === "published" && !diag.future)
+    return err(400, "This dinner’s date and time have already passed, so it can’t be published. Change it to a future date first.");
+  return err(409, `Capacity can’t be lower than the ${diag.taken} ${diag.taken === 1 ? "seat" : "seats"} already held or booked for this dinner. Set it to ${diag.taken} or more.`);
+}
+
+// ---------- Seat holds (Ticket 02) ----------
+// The buyer has no account: creating a hold returns a random token, and every later call for that hold must send
+// it in the x-hold-token header. Only its SHA-256 hash is stored.
+
+async function holds(req, path, sql, env, url) {
+  if (path === "/api/holds" && req.method === "POST") return createHold(req, sql);
+
+  const p = path.match(/^\/api\/holds\/([0-9a-f-]{36})\/(pay|payment)$/);
+  if (p && UUID.test(p[1])) {
+    const tokenHash = await sha256(req.headers.get("x-hold-token") ?? "");
+    if (p[2] === "pay" && req.method === "POST") {
+      if (!sameOrigin(req, url)) return err(403, "Cross-site request refused");
+      return startPayment(sql, env, url, p[1], tokenHash);
+    }
+    if (p[2] === "payment" && req.method === "GET") return paymentStatus(sql, env, p[1], tokenHash);
+    return err(404, "Not found");
+  }
+
+  const m = path.match(/^\/api\/holds\/([0-9a-f-]{36})(\/details)?$/);
+  if (!m || !UUID.test(m[1])) return err(404, "Not found");
+  const id = m[1];
+  const tokenHash = await sha256(req.headers.get("x-hold-token") ?? "");
+
+  if (req.method === "GET" && !m[2]) {
+    const [b] = await sql.query(
+      `select b.*, b.hold_expires_at > now() as live, extract(epoch from b.hold_expires_at - now())::int as seconds_left,
+              d.starts_at, d.venue
+       from bookings b join dinners d on d.id = b.dinner_id where b.id = $1 and b.token_hash = $2`,
+      [id, tokenHash],
+    );
+    if (!b) return err(404, "Hold not found");
+    const guests = await sql.query(
+      "select seat_no, name, allergies, diet, notes from booking_guests where booking_id = $1 order by seat_no", [id]);
+    return json({ ...holdView(b), startsAt: new Date(b.starts_at).toISOString(), venue: b.venue,
+      booker: { name: b.booker_name, email: b.booker_email, phone: b.booker_phone }, guests });
+  }
+
+  if (req.method === "DELETE" && !m[2]) {
+    await sql.query("update bookings set status = 'released', updated_at = now() where id = $1 and token_hash = $2 and status = 'held'", [id, tokenHash]);
+    return new Response(null, { status: 204 });
+  }
+
+  if (req.method === "PUT" && m[2]) {
+    const [b] = await sql.query(
+      "select seats, status, hold_expires_at > now() as live from bookings where id = $1 and token_hash = $2", [id, tokenHash]);
+    if (!b) return err(404, "Hold not found");
+    if (b.status !== "held" || !b.live) return err(410, "Your seat hold has ended and the seats were released. Hold the seats again to continue.");
+    const v = validateDetails(await req.json().catch(() => null), b.seats);
+    if (v.error) return err(400, v.error);
+    // One transaction; every statement re-checks the hold is still live, so details are never saved onto an
+    // expired or released hold even if it lapses between the check above and this write.
+    const live = "exists (select 1 from bookings where id = $1 and token_hash = $2 and status = 'held' and hold_expires_at > now())";
+    const [updated] = await sql.transaction((tx) => [
+      tx.query(
+        `update bookings set booker_name = $3, booker_email = $4, booker_phone = $5, updated_at = now()
+         where id = $1 and token_hash = $2 and status = 'held' and hold_expires_at > now() returning id`,
+        [id, tokenHash, v.booker.name, v.booker.email, v.booker.phone],
+      ),
+      tx.query(`delete from booking_guests where booking_id = $1 and ${live}`, [id, tokenHash]),
+      tx.query(
+        `insert into booking_guests (booking_id, seat_no, name, allergies, diet, notes)
+         select $1, g.seat_no, g.name, array(select jsonb_array_elements_text(g.allergies)), g.diet, g.notes
+         from jsonb_to_recordset($3::jsonb) as g(seat_no int, name text, allergies jsonb, diet text, notes text)
+         where ${live}`,
+        [id, tokenHash, JSON.stringify(v.guests)],
+      ),
+    ]);
+    if (!updated.length) return err(410, "Your seat hold has ended and the seats were released. Hold the seats again to continue.");
+    // Echo the normalised details so the buyer reviews exactly what was stored.
+    return json({ saved: true, seats: v.guests.length, booker: v.booker, guests: v.guests });
+  }
+
+  return err(404, "Not found");
+}
+
+async function createHold(req, sql) {
+  const body = await req.json().catch(() => null);
+  const dinnerId = body?.dinnerId;
+  const seats = Number(body?.seats);
+  if (typeof dinnerId !== "string" || !UUID.test(dinnerId)) return err(400, "Choose a dinner");
+  if (!Number.isInteger(seats) || seats < 1 || seats > SEAT_CAP) return err(400, `Choose between 1 and ${SEAT_CAP} seats`);
+  // Optional: release the buyer's previous hold in the same transaction (e.g. they changed the seat count).
+  const replacesId = UUID.test(body?.replaces?.id ?? "") ? body.replaces.id : null;
+  const replacesHash = replacesId ? await sha256(String(body.replaces.token ?? "")) : null;
+
+  const token = b64url(crypto.getRandomValues(new Uint8Array(24)));
+  const tokenHash = await sha256(token);
+
+  // Seats taken, not counting the buyer's own previous hold, so changing 2 seats to 3 works when exactly 3 are free.
+  // Only a matching *live hold* is skipped: confirmed bookings always count, whatever id/token is sent.
+  // coalesce(..., false) keeps every row counted when no previous hold is given (NULL comparisons).
+  const takenExcludingOwn = (idParam, hashParam) => `(select coalesce(sum(b.seats), 0) from bookings b where b.dinner_id = d.id
+    and not coalesce(b.id = ${idParam}::uuid and b.token_hash = ${hashParam}::text
+                     and b.status = 'held' and b.hold_expires_at > now(), false)
+    and (b.status = 'confirmed' or (b.status = 'held' and b.hold_expires_at > now())))`;
+
+  // Race safety: statement 1 locks the dinner row, so concurrent holds for the same dinner run one at a time.
+  // Under READ COMMITTED each later statement takes a fresh snapshot after the lock is granted, so the capacity
+  // check in statement 2 sees every hold committed by the buyer who got the lock first.
+  // The previous hold is released only if the new one was created (statement 3), so a refused change never
+  // costs the buyer the seats they already hold.
+  const [, inserted, , [after]] = await sql.transaction((tx) => [
+    tx.query("select id from dinners where id = $1 for update", [dinnerId]),
+    tx.query(
+      `insert into bookings (dinner_id, seats, unit_price_fils, hold_expires_at, token_hash)
+       select d.id, $2::int, d.price_fils, now() + make_interval(mins => $3::int), $4 from dinners d
+       where d.id = $1 and d.status = 'published' and d.starts_at > now() and d.capacity - ${takenExcludingOwn("$5", "$6")} >= $2::int
+       returning id, dinner_id, seats, unit_price_fils, status, hold_expires_at, true as live,
+                 extract(epoch from hold_expires_at - now())::int as seconds_left`,
+      [dinnerId, seats, HOLD_MINUTES, tokenHash, replacesId, replacesHash],
+    ),
+    tx.query(
+      `update bookings set status = 'released', updated_at = now()
+       where id = $1::uuid and token_hash = $2 and status = 'held' and exists (select 1 from bookings where token_hash = $3)`,
+      [replacesId, replacesHash, tokenHash],
+    ),
+    tx.query(
+      `select d.status, d.starts_at > now() as upcoming, greatest(d.capacity - ${takenExcludingOwn("$2", "$3")}, 0)::int as seats_left
+       from dinners d where d.id = $1`,
+      [dinnerId, replacesId, replacesHash],
+    ),
+  ]);
+
+  if (inserted.length) return json({ ...holdView(inserted[0]), token }, 201);
+  if (!after || after.status !== "published" || !after.upcoming) return err(404, "This dinner isn’t open for booking");
+  return json({
+    error: after.seats_left === 0 ? "This dinner is sold out." : `Only ${after.seats_left} ${after.seats_left === 1 ? "seat is" : "seats are"} left for this dinner.`,
+    seatsLeft: after.seats_left,
+  }, 409);
+}
+
+const holdView = (b) => ({
+  id: b.id, dinnerId: b.dinner_id, seats: b.seats, unitPriceFils: b.unit_price_fils, totalFils: b.seats * b.unit_price_fils,
+  status: b.status === "held" && !b.live ? "expired" : b.status,
+  expiresAt: new Date(b.hold_expires_at).toISOString(),
+  secondsLeft: b.status === "held" && b.live ? Math.max(0, b.seconds_left) : 0,
+});
+
+// Booker plus exactly one guest block per held seat.
+export function validateDetails(body, seats) {
+  const b = body?.booker;
+  if (!b || typeof b !== "object") return { error: "Add your details" };
+  const name = String(b.name ?? "").trim(), email = String(b.email ?? "").trim(), phone = String(b.phone ?? "").trim();
+  if (!name || name.length > 100) return { error: "Add your full name" };
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: "Add a valid email address" };
+  if (!/^\+?[0-9 ()-]{6,30}$/.test(phone) || phone.replace(/\D/g, "").length < 6) return { error: "Add a valid mobile number" };
+  if (!Array.isArray(body.guests) || body.guests.length !== seats) return { error: `Add one guest for each of the ${seats} seats` };
+  const guests = [];
+  for (const [i, g] of body.guests.entries()) {
+    const gName = String(g?.name ?? "").trim();
+    const allergies = Array.isArray(g?.allergies) ? [...new Set(g.allergies)] : null;
+    const notes = String(g?.notes ?? "").trim();
+    if (!gName || gName.length > 100) return { error: `Add a name for seat ${i + 1}` };
+    if (!allergies || !allergies.every((a) => ALLERGENS.includes(a))) return { error: `Check the allergies for seat ${i + 1}` };
+    if (!DIETS.includes(g?.diet)) return { error: `Choose a diet for seat ${i + 1}` };
+    if (notes.length > 300) return { error: `Notes for seat ${i + 1} must be 300 characters or fewer` };
+    if (g.diet === OTHER_DIET && !notes) return { error: `Seat ${i + 1} (${gName}): add a note describing the diet for the kitchen` };
+    guests.push({ seat_no: i + 1, name: gName, allergies, diet: g.diet, notes });
+  }
+  return { booker: { name, email, phone }, guests };
+}
+
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function sha256(text) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(hash)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// Host input: date + time are Dubai local (UTC+4, no daylight saving); price is AED with up to 2 decimals.
+export function validate(b) {
+  if (!b || typeof b !== "object") return { error: "Invalid request body" };
+  const { date, time, venue = "", address = "", capacity, price, arrivalDetails = "" } = b;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")) return { error: "Date must be YYYY-MM-DD" };
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time ?? "")) return { error: "Time must be HH:MM" };
+  // Reject impossible dates such as 2026-02-30 (JS would roll them over).
+  const day = new Date(`${date}T00:00:00Z`);
+  if (isNaN(day) || day.toISOString().slice(0, 10) !== date) return { error: "Date is not valid" };
+  const startsAt = new Date(`${date}T${time}:00+04:00`);
+  const cap = Number(capacity);
+  if (!Number.isInteger(cap) || cap < 1 || cap > 500) return { error: "Capacity must be a whole number from 1 to 500" };
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(String(price ?? ""))) return { error: "Price must be an AED amount, e.g. 260 or 260.50" };
+  const priceFils = Math.round(Number(price) * 100);
+  if (priceFils < 100) return { error: "Price must be at least AED 1" };
+  if (typeof venue !== "string" || venue.length > 200) return { error: "Venue name or area must be 200 characters or fewer" };
+  if (typeof address !== "string" || address.length > 300) return { error: "Exact address must be 300 characters or fewer" };
+  if (typeof arrivalDetails !== "string" || arrivalDetails.length > 4000) return { error: "Arrival details must be 4,000 characters or fewer" };
+  return { startsAt: startsAt.toISOString(), venue: venue.trim(), address: address.trim(), capacity: cap, priceFils, arrivalDetails: arrivalDetails.trim() };
+}
+
+const publicDinner = (d) => ({
+  id: d.id, startsAt: new Date(d.starts_at).toISOString(), venue: d.venue, capacity: d.capacity, priceFils: d.price_fils,
+});
+const adminDinner = (d) => ({
+  ...publicDinner(d), address: d.address, arrivalDetails: d.arrival_details, status: d.status,
+  createdAt: new Date(d.created_at).toISOString(), updatedAt: new Date(d.updated_at).toISOString(),
+});
+
+const isHost = (user, env) =>
+  (env.HOST_USER_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean).includes(user.id);
+
+// Mutating admin calls must come from our own pages (the session cookie is SameSite=None).
+function sameOrigin(req, url) {
+  return req.headers.get("origin") === url.origin;
+}
+
+// Ask Neon Auth who owns the session cookie. Returns { id, email } or null.
+async function sessionUser(req, env) {
+  const cookie = req.headers.get("cookie");
+  if (!cookie) return null;
+  const r = await fetch(`${env.NEON_AUTH_URL}/get-session`, {
+    headers: { cookie, origin: new URL(req.url).origin },
+  });
+  if (!r.ok) return null;
+  const data = await r.json().catch(() => null);
+  return data?.user?.id ? { id: data.user.id, email: data.user.email } : null;
+}
+
+// Only the auth routes the host dashboard uses are forwarded; everything else (admin plugin, OAuth, password
+// reset, account changes) is refused here rather than exposed through our domain.
+const AUTH_ROUTES = new Set(["GET /get-session", "POST /sign-in/email", "POST /sign-up/email", "POST /sign-out"]);
+
+// Same-origin proxy to Neon Auth so the session cookie is first-party on our domain
+// (the reverse-proxy approach in Neon's docs; avoids third-party cookie blocking).
+async function proxyAuth(req, env, url) {
+  const route = url.pathname.slice("/api/auth".length);
+  if (!AUTH_ROUTES.has(`${req.method} ${route}`)) return err(404, "Not found");
+  // We set the upstream Origin ourselves, so Neon Auth's own origin check can't see the real caller:
+  // check it here before forwarding anything that changes state.
+  if (req.method !== "GET" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
+  const headers = new Headers();
+  for (const h of ["content-type", "cookie", "accept"]) if (req.headers.has(h)) headers.set(h, req.headers.get(h));
+  headers.set("origin", url.origin);
+  const upstream = await fetch(env.NEON_AUTH_URL + route + url.search, {
+    method: req.method,
+    headers,
+    body: ["GET", "HEAD"].includes(req.method) ? undefined : await req.arrayBuffer(),
+    redirect: "manual",
+  });
+  const out = new Headers();
+  for (const [k, v] of upstream.headers) if (!["set-cookie", "content-encoding", "content-length"].includes(k)) out.set(k, v);
+  // Re-scope cookies to this site: drop any Domain attribute set for the upstream host.
+  for (const c of upstream.headers.getSetCookie()) out.append("set-cookie", c.replace(/;\s*Domain=[^;]*/i, ""));
+  return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
+// ---------- Ziina payments (Ticket 03) ----------
+// The amount always comes from the stored seats × stored unit price. A booking is confirmed only by settle(), which
+// reads the payment back from Ziina; webhook bodies and return-page visits are just prompts to look.
+
+const OPEN = ["creating", "requires_payment_instrument", "requires_user_action", "pending"];
+const ZIINA_STATUSES = new Set([...OPEN.slice(1), "completed", "failed", "canceled"]);
+
+function ziina(env, path, body) {
+  return fetch(`${env.ZIINA_API_URL || "https://api-v2.ziina.com/api"}${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: `Bearer ${env.ZIINA_API_KEY}`, "content-type": "application/json" },
+    body: body && JSON.stringify(body),
+    signal: AbortSignal.timeout(ZIINA_TIMEOUT_MS),
+  });
+}
+const ZIINA_TIMEOUT_MS = 15000;
+
+async function startPayment(sql, env, url, id, tokenHash, again = false) {
+  const [b] = await sql.query(
+    `select b.*, b.hold_expires_at > now() as live, d.starts_at,
+            (select count(*)::int from booking_guests g where g.booking_id = b.id) as guest_count
+     from bookings b join dinners d on d.id = b.dinner_id where b.id = $1 and b.token_hash = $2`, [id, tokenHash]);
+  if (!b) return err(404, "Booking not found");
+  // Live payments need the owner's approval after Ticket 13; until then a payment starts only in Ziina test mode, and
+  // never on the public preview (paymentsOpen).
+  if (!paymentsOpen(env)) return err(503, "Payments aren’t open yet, so this booking can’t be completed.");
+  if (b.status === "confirmed") return err(409, "This booking is already confirmed.");
+  if (b.status !== "held" || !b.live) return err(410, "Your seat hold has ended, so a new payment can’t start. Hold the seats again to continue.");
+  if (!b.booker_name || b.guest_count !== b.seats) return err(409, "Save the booker and guest details before paying.");
+  const amount = b.seats * b.unit_price_fils;
+  if (amount < 200) return err(400, "Ziina’s minimum payment is AED 2.");
+
+  // Reuse the payment already in flight (e.g. the buyer cancelled on Ziina and came back) unless Ziina says it ended.
+  let [open] = await sql.query(
+    `select *, created_at < now() - make_interval(secs => $3) as stale from payments where booking_id = $1 and status = any($2)`,
+    [id, OPEN, (ZIINA_TIMEOUT_MS + 5000) / 1000]);
+  if (open && !open.ziina_id) {
+    // Another Pay request is creating this payment right now (overlapping clicks or tabs). Wait for its answer and
+    // share it rather than creating a second Ziina payment. Its Ziina call is bounded, so a create older than that
+    // (the request died mid-call) is abandoned.
+    // ponytail: an abandoned create may have made an intent at Ziina that nobody pays; it expires with the hold.
+    for (let i = 0; !open.stale && open.status === "creating" && i < 36; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      [open] = await sql.query("select *, false as stale from payments where id = $1", [open.id]);
+    }
+    if (open.status === "creating" && !open.stale) return json({ error: "Your payment is still starting. Please try again in a moment.", retry: true }, 409);
+    if (open.status === "creating") await sql.query("update payments set status = 'failed', updated_at = now() where id = $1 and status = 'creating'", [open.id]);
+    if (!OPEN.includes(open.status) || open.status === "creating") open = null; // it failed: start a new one below
+  }
+  if (open) {
+    const now = await settle(sql, env, open);
+    if (now === "requires_payment_instrument" || now === "requires_user_action") return json({ redirectUrl: open.redirect_url });
+    if (now === "pending") return err(409, "Your payment is still processing. Please wait a moment.");
+    if (now === "completed") return err(409, "This booking has already been paid.");
+  }
+
+  const test = true; // see the ZIINA_TEST check above
+  const [pay] = await sql.query(
+    "insert into payments (booking_id, amount_fils, test) values ($1, $2, $3) on conflict do nothing returning id", [id, amount, test]);
+  // Another request started one between our look above and this insert: go back and share that one.
+  if (!pay) return again ? json({ error: "Your payment is still starting. Please try again in a moment.", retry: true }, 409)
+    : startPayment(sql, env, url, id, tokenHash, true);
+
+  const back = (result) => `${url.origin}/payment.html?booking=${id}&result=${result}`;
+  const when = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric", month: "long" }).format(new Date(b.starts_at));
+  const r = await ziina(env, "/payment_intent", {
+    amount, currency_code: "AED", test,
+    message: `A’abali Supper Club · ${b.seats} ${b.seats === 1 ? "seat" : "seats"} · ${when}`,
+    success_url: back("success"), cancel_url: back("cancel"), failure_url: back("failure"),
+    expiry: String(new Date(b.hold_expires_at).getTime()),
+  }).catch((e) => (console.error(e), null));
+  const intent = r?.ok ? await r.json().catch(() => null) : null;
+  if (!intent?.id || !intent.redirect_url) {
+    if (r) console.error("Ziina create failed", r.status, await r.text().catch(() => ""));
+    await sql.query("update payments set status = 'failed', updated_at = now() where id = $1", [pay.id]);
+    return err(502, "We couldn’t reach Ziina to start the payment. Please try again.");
+  }
+  await sql.query(
+    "update payments set ziina_id = $2, status = $3, redirect_url = $4, updated_at = now() where id = $1",
+    [pay.id, intent.id, ZIINA_STATUSES.has(intent.status) ? intent.status : "requires_payment_instrument", intent.redirect_url]);
+  return json({ redirectUrl: intent.redirect_url });
+}
+
+// Reads the payment from Ziina and applies it. Safe to run any number of times, concurrently: the dinner row lock
+// serialises settlements, a booking is confirmed only from 'held', and a payment is resolved only once.
+// Returns the payment's status as Ziina reports it (or the stored one if Ziina can't be read).
+async function settle(sql, env, p) {
+  const r = await ziina(env, `/payment_intent/${encodeURIComponent(p.ziina_id)}`).catch((e) => (console.error(e), null));
+  const i = r?.ok ? await r.json().catch(() => null) : null;
+  if (!i || i.id !== p.ziina_id || !ZIINA_STATUSES.has(i.status)) return p.status;
+  if (i.status !== "completed") {
+    await sql.query(
+      "update payments set status = $2, updated_at = now() where id = $1 and resolution is null and status <> 'completed'", [p.id, i.status]);
+    return i.status;
+  }
+  const amountOk = i.amount === p.amount_fils && i.currency_code === "AED";
+  // A late payment (hold expired) confirms only if the whole group still fits; it never confirms a hold the buyer
+  // released or a booking that is already confirmed. Anything else is flagged for refund resolution.
+  const others = `(select coalesce(sum(o.seats), 0) from bookings o where o.dinner_id = d.id and o.id <> b.id
+    and (o.status = 'confirmed' or (o.status = 'held' and o.hold_expires_at > now())))`;
+  await sql.transaction((tx) => [
+    tx.query("select d.id from dinners d join bookings b on b.dinner_id = d.id where b.id = $1 for update of d", [p.booking_id]),
+    tx.query(
+      `update bookings b set status = 'confirmed', confirmed_payment_id = $2, confirmed_at = now(), updated_at = now()
+       from dinners d
+       where b.id = $1 and d.id = b.dinner_id and $3::boolean and b.status = 'held'
+         and exists (select 1 from payments where id = $2 and resolution is null)
+         and (b.hold_expires_at > now() or (d.starts_at > now() and d.capacity - ${others} >= b.seats))`,
+      [p.booking_id, p.id, amountOk]),
+    tx.query(
+      `update payments set status = 'completed', updated_at = now(),
+         resolution = case when b.confirmed_payment_id = $1 then 'confirmed' else 'refund_needed' end,
+         note = case when b.confirmed_payment_id = $1 then null
+                     when not $2::boolean then 'Amount or currency did not match the booking'
+                     when b.status = 'confirmed' then 'Booking was already paid by another payment'
+                     when b.status = 'released' then 'Hold was released before payment'
+                     else 'Seats were no longer available when the late payment arrived' end
+       from bookings b where payments.id = $1 and b.id = payments.booking_id and payments.resolution is null`,
+      [p.id, amountOk]),
+  ]);
+  // Ticket 03: the confirmation email follows verified settlement. Every settle() of a confirmed booking may call it;
+  // deliver() sends it once, and the scheduled job retries an unresolved send. The email never holds up settlement.
+  if (env.RESEND_API_KEY && env.SITE_URL)
+    await sendConfirmation(sql, env, p.booking_id).catch((e) => console.error("Confirmation email", p.booking_id, e.message));
+  return "completed";
+}
+
+async function paymentStatus(sql, env, id, tokenHash) {
+  const read = () => sql.query(
+    `select b.*, b.hold_expires_at > now() as live, extract(epoch from b.hold_expires_at - now())::int as seconds_left,
+            d.starts_at, d.venue, p.id as pay_id, p.ziina_id, p.status as pay_status, p.amount_fils, p.resolution,
+            r.status as refund_status, r.amount_fils as refund_fils
+     from bookings b join dinners d on d.id = b.dinner_id
+     left join lateral (select * from payments where booking_id = b.id order by created_at desc limit 1) p on true
+     left join refunds r on r.booking_id = b.id
+     where b.id = $1 and b.token_hash = $2`, [id, tokenHash]);
+  let [b] = await read();
+  if (!b) return err(404, "Booking not found");
+  if (b.ziina_id && !b.resolution && !["failed", "canceled"].includes(b.pay_status)) {
+    await settle(sql, env, { id: b.pay_id, booking_id: id, ziina_id: b.ziina_id, status: b.pay_status, amount_fils: b.amount_fils });
+    [b] = await read();
+  }
+  const outcome =
+    b.status === "confirmed" ? "confirmed"
+    // Paid, then cancelled through Manage Booking: say so, with the refund as recorded (Manage Booking has the latest).
+    : b.status === "cancelled" ? "cancelled"
+    : b.resolution === "refund_needed" ? "unconfirmed"
+    : b.pay_status === "pending" ? "pending"
+    : b.status === "held" && b.live ? (["failed", "canceled"].includes(b.pay_status) ? "failed" : "unpaid")
+    : "expired";
+  return json({ outcome, ...holdView(b), startsAt: new Date(b.starts_at).toISOString(), venue: b.venue,
+    ...(["confirmed", "cancelled"].includes(outcome) ? { reference: bookingRef(b.id),
+      cancelBy: new Date(new Date(b.starts_at).getTime() - CANCEL_DAYS * 864e5).toISOString() } : {}),
+    ...(outcome === "cancelled" ? { cancelledAt: new Date(b.cancelled_at).toISOString(),
+      refund: b.refund_status ? { status: b.refund_status, amountFils: b.refund_fils } : null } : {}) });
+}
+
+async function ziinaWebhook(req, sql, env) {
+  const raw = await req.text();
+  // Required before any public webhook endpoint: without a configured secret every webhook is refused.
+  if (!env.ZIINA_WEBHOOK_SECRET) return err(503, "Webhook not configured");
+  {
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.ZIINA_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    const sig = (req.headers.get("x-hmac-signature") ?? "").toLowerCase();
+    const bytes = /^[0-9a-f]{64}$/.test(sig) ? Uint8Array.from(sig.match(/../g), (h) => parseInt(h, 16)) : new Uint8Array();
+    if (!(await crypto.subtle.verify("HMAC", key, bytes, new TextEncoder().encode(raw)))) return err(401, "Bad signature");
+  }
+  let body = null;
+  try { body = JSON.parse(raw); } catch { return err(400, "Invalid JSON"); }
+  if (body?.event === "refund.status.updated" && typeof body.data?.id === "string") {
+    const [r] = await sql.query("select booking_id from refunds where provider_id = $1 and not simulated", [body.data.id]);
+    if (r) await processRefunds(sql, env, r.booking_id);
+    return json({ received: true });
+  }
+  const intentId = body?.event === "payment_intent.status.updated" ? body.data?.id : null;
+  if (typeof intentId === "string") {
+    const [p] = await sql.query("select * from payments where ziina_id = $1", [intentId]);
+    if (p && !p.resolution) await settle(sql, env, p);
+  }
+  return json({ received: true });
+}
+
+async function reconcile(sql, env) {
+  await sql.query("update payments set status = 'failed', updated_at = now() where status = 'creating' and created_at < now() - interval '10 minutes'");
+  const open = await sql.query(
+    `select * from payments where resolution is null and ziina_id is not null and status not in ('failed', 'canceled')
+       and created_at > now() - interval '3 days' order by created_at limit 20`);
+  for (const p of open) await settle(sql, env, p);
+}
+
+// ---------- Confirmation email and Manage Booking (Ticket 07) ----------
+// The private link is /manage#<booking id>.<HMAC-SHA256(MANAGE_LINK_SECRET, booking id)>. It is derived rather than
+// stored, so a retried send carries the identical link and message under the same Resend idempotency key. It sits in
+// the URL fragment, which browsers never send to a server or in a Referer header.
+// ponytail: one secret signs every link, so rotating it revokes them all at once. Store a per-booking token instead
+// if a single link ever needs revoking (a buyer forwards it by mistake).
+const bookingRef = (id) => `AB-${id.slice(0, 8).toUpperCase()}`; // visible reference for support; never grants access
+const enc = (s) => new TextEncoder().encode(s);
+function manageKey(env) {
+  if ((env.MANAGE_LINK_SECRET ?? "").length < 32) throw new Error("MANAGE_LINK_SECRET is missing or shorter than 32 characters");
+  return crypto.subtle.importKey("raw", enc(env.MANAGE_LINK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+// `purpose` separates the links signed with this secret: "manage" (Manage Booking) and "feedback" (Ticket 10 survey).
+async function manageToken(env, id, purpose = "manage") {
+  return `${id}.${b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await manageKey(env), enc(`${purpose}:${id}`))))}`;
+}
+// Returns the booking id the token was issued for, or null. crypto.subtle.verify compares in constant time.
+async function manageBookingId(env, token, purpose = "manage") {
+  const m = /^([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/.exec(token ?? "");
+  if (!m || !UUID.test(m[1])) return null;
+  const sig = Uint8Array.from(atob(m[2].replace(/-/g, "+").replace(/_/g, "/") + "="), (c) => c.charCodeAt(0));
+  return (await crypto.subtle.verify("HMAC", await manageKey(env), sig, enc(`${purpose}:${m[1]}`))) ? m[1] : null;
+}
+
+const BOOKING_VIEW = `select b.id, b.seats, b.unit_price_fils, b.status, b.booker_name, b.booker_email, b.booker_phone,
+    d.starts_at, d.venue, d.address, d.arrival_details, d.starts_at - b.confirmed_at <= interval '24 hours' as booked_late,
+    coalesce((select json_agg(json_build_object('seat', g.seat_no, 'name', g.name, 'allergies', g.allergies, 'diet', g.diet, 'notes', g.notes)
+              order by g.seat_no) from booking_guests g where g.booking_id = b.id), '[]') as guests
+  from bookings b join dinners d on d.id = b.dinner_id`;
+
+// GET /api/manage with the link's token in x-manage-token. An invalid token, a token for another booking and a
+// booking that isn't confirmed all get the same 404, so the response never says whether a booking exists.
+// Ticket 08: a cancelled booking still opens (read-only) so the buyer can follow the refund.
+const INVALID_LINK = "This booking link isn’t valid.";
+async function manageBooking(req, sql, env) {
+  const id = await manageBookingId(env, req.headers.get("x-manage-token"));
+  const b = id && await manageView(sql, id);
+  return b ? json(b) : err(404, INVALID_LINK);
+}
+
+// ---------- Guest cancellation and refunds (Ticket 08) ----------
+// TEST POLICY, not the final one: the whole booking can be cancelled up to 7 days before dinner (inclusive) for a
+// refund of the original charge. Partial cancellations, late exceptions, transfers and the real refund amount are
+// open decisions. Refunds are simulated until Ticket 03 connects Ziina refunds (after Ticket 12).
+const CANCEL_DAYS = 7;
+const CANCEL_OPEN = `now() <= d.starts_at - make_interval(days => ${CANCEL_DAYS})`;
+
+// What the Manage Booking page shows. For a confirmed booking it includes the cancellation preview: computing it
+// changes nothing. Returns null for anything the link may not open.
+async function manageView(sql, id) {
+  const [b] = await sql.query(
+    `${BOOKING_VIEW} left join payments p on p.id = b.confirmed_payment_id left join refunds r on r.booking_id = b.id
+     where b.id = $1 and b.status in ('confirmed', 'cancelled')`.replace("select b.id,",
+    `select ${CANCEL_OPEN} as can_cancel, d.starts_at - make_interval(days => ${CANCEL_DAYS}) as cancel_by, b.cancelled_at,
+            coalesce(p.amount_fils, b.seats * b.unit_price_fils) as charged_fils,
+            r.status as refund_status, r.amount_fils as refund_fils, r.seats_released, r.simulated, b.id,`), [id]);
+  if (!b) return null;
+  return {
+    reference: bookingRef(b.id), status: b.status, seats: b.seats, totalFils: b.charged_fils,
+    startsAt: new Date(b.starts_at).toISOString(), venue: b.venue,
+    ...(b.status === "confirmed" ? { address: b.address, arrivalDetails: b.arrival_details } : {}),
+    booker: { name: b.booker_name, email: b.booker_email, phone: b.booker_phone }, guests: b.guests,
+    cancellation: b.status === "confirmed"
+      ? { eligible: b.can_cancel, cancelBy: new Date(b.cancel_by).toISOString(), seats: b.seats, refundFils: b.charged_fils, testPolicy: true }
+      : { cancelledAt: new Date(b.cancelled_at).toISOString(), seatsReleased: b.seats_released,
+          refund: { status: b.refund_status, amountFils: b.refund_fils, simulated: b.simulated } },
+  };
+}
+
+// POST /api/manage/cancel. One statement checks the 7-day rule against the server clock, cancels the booking (which
+// releases its seats at once) and creates the one refund. A repeated or concurrent submission finds the booking
+// already cancelled, so it changes nothing and gets the existing result back.
+async function cancelBooking(req, sql, env, url, ctx) {
+  if (!sameOrigin(req, url)) return err(403, "Cross-site request refused");
+  const id = await manageBookingId(env, req.headers.get("x-manage-token"));
+  if (!id) return err(404, INVALID_LINK);
+  const [created] = await sql.query(
+    `with c as (
+       update bookings b set status = 'cancelled', cancelled_at = now(), cancelled_by = 'buyer', updated_at = now()
+       from dinners d where b.id = $1 and d.id = b.dinner_id and b.status = 'confirmed' and ${CANCEL_OPEN}
+       returning b.id, b.seats, b.unit_price_fils, b.confirmed_payment_id)
+     insert into refunds (booking_id, payment_id, amount_fils, seats_released, simulated)
+     select c.id, c.confirmed_payment_id, coalesce(p.amount_fils, c.seats * c.unit_price_fils), c.seats,
+            not ($2::boolean and p.ziina_id is not null)
+     from c left join payments p on p.id = c.confirmed_payment_id
+     returning id`, [id, env.ZIINA_REFUNDS === "true"]);
+  let view = await manageView(sql, id);
+  if (!view) return err(404, INVALID_LINK);
+  if (view.status === "confirmed")
+    return json({ error: "Cancellation closed 7 days before dinner, so this booking can’t be cancelled here. Please contact A’abali.", ...view }, 409);
+  // New or repeated: settle a refund still pending (a no-op once settled).
+  await processRefunds(sql, env, id).catch((e) => console.error("Refund", id, e.message));
+  // The host email never holds up or changes the buyer's answer: it is sent after the response, and the scheduled job
+  // retries it (sendDueHostCancellations), not a repeat submission.
+  if (created) ctx.waitUntil(notifyHostOfCancellation(sql, env, id).catch((e) => console.error("Host email", id, e.message)));
+  view = await manageView(sql, id);
+  return view ? json({ ...view, justCancelled: !!created }) : err(404, INVALID_LINK);
+}
+
+// Simulated refund provider. SIMULATED_REFUND_OUTCOME = completed (default) | failed | pending, where pending means
+// the provider hasn't confirmed yet; the scheduled job and any repeated submission look again. A refund leaves
+// 'pending' only once.
+// REFUND_TEST_SCOPE (checks only) limits the scheduled Ticket 08 work (refunds and host emails) to bookings with that
+// token_hash, so a check never touches other development data.
+// Ticket 03: refunds with simulated = false go to Ziina (zinaRefund below); the rest stay simulated.
+async function processRefunds(sql, env, bookingId = null) {
+  const scope = env.REFUND_TEST_SCOPE || null;
+  const real = await sql.query(
+    `select r.*, p.ziina_id, p.test from refunds r join payments p on p.id = r.payment_id
+     where r.status = 'pending' and not r.simulated and ($1::uuid is null or r.booking_id = $1)
+       and ($2::text is null or r.booking_id in (select id from bookings where token_hash = $2))
+     order by r.created_at limit 20`, [bookingId, scope]);
+  for (const r of real) await ziinaRefund(sql, env, r).catch((e) => console.error("Ziina refund", r.id, e.message));
+  const outcome = env.SIMULATED_REFUND_OUTCOME || "completed";
+  if (outcome === "pending") return;
+  await sql.query(
+    `update refunds set status = $2, updated_at = now(), provider_id = coalesce(provider_id, 'simulated-' || id),
+       completed_at = case when $2 = 'completed' then now() end,
+       last_error = case when $2 = 'failed' then 'Simulated refund failure (test)' end
+     where status = 'pending' and simulated and ($1::uuid is null or booking_id = $1)
+       and ($3::text is null or booking_id in (select id from bookings where token_hash = $3))`,
+    [bookingId, outcome === "failed" ? "failed" : "completed", env.REFUND_TEST_SCOPE || null]);
+}
+
+// One Ziina refund per refunds row, created once under the row's own id as Ziina's client-generated refund id.
+// Status is applied only from a refund Ziina returns for that payment and amount. A claim (attempts, updated_at)
+// keeps overlapping runs from creating it at the same time. A refusal fails it (shown to the host); an unclear answer
+// is never re-created automatically: later runs look it up by our id, and until it appears it stays pending with a
+// note in Needs attention (host review).
+const REFUND_STATES = new Set(["pending", "completed", "failed"]);
+const AMBIGUOUS_REFUND = "Ziina gave no clear answer when this refund was requested and has no record of it yet. Check Ziina before refunding by hand.";
+async function ziinaRefund(sql, env, r) {
+  // Ziina is expected to keep our client-generated id as the refund's id. If it answers with another id, the refund
+  // is still tracked by Ziina's id, and the note keeps it in front of the host until it completes.
+  const apply = (x) => sql.query(
+    `update refunds set status = $2, provider_id = $3, completed_at = case when $2 = 'completed' then now() end,
+       last_error = $4, updated_at = now() where id = $1 and status = 'pending'`,
+    [r.id, x.status, x.id, x.status === "failed" ? `Ziina: ${x.error?.message ?? "refund failed"}`
+      : x.id !== r.id && x.status !== "completed" ? `Ziina returned refund id ${x.id}, not the id we sent. Check it in Ziina.` : null]);
+  // Only a refund Ziina returns for this payment and amount counts.
+  const valid = (x) => x && typeof x.id === "string" && REFUND_STATES.has(x.status) && x.payment_intent_id === r.ziina_id
+    && x.amount === r.amount_fils;
+  const read = async (id) => {
+    const res = await ziina(env, `/refund/${encodeURIComponent(id)}`);
+    const x = await res.json().catch(() => null);
+    return { found: res.ok && valid(x) ? x : null, missing: res.status === 400 && x?.code === "REFUND_NOT_FOUND" };
+  };
+  // Created already: reading it back is safe at any time (webhook, cancel page, scheduled job).
+  if (r.provider_id) { const k = await read(r.provider_id); return k.found && apply(k.found); }
+  // Creating needs the claim, so overlapping runs never create it at the same time.
+  const [claim] = await sql.query(
+    `update refunds set attempts = attempts + 1, updated_at = now() where id = $1 and status = 'pending' and provider_id is null
+       and (attempts = 0 or updated_at < now() - interval '1 minute') returning attempts`, [r.id]);
+  if (!claim) return;
+  if (claim.attempts > 1) {
+    // An earlier create got no clear answer. Look it up by our id; never create it again automatically, since a
+    // second create could refund twice. Until Ziina shows it, it stays pending with a note for the host to review.
+    const k = await read(r.id);
+    if (k.found) return apply(k.found);
+    return sql.query("update refunds set last_error = $2, updated_at = now() where id = $1 and status = 'pending'",
+      [r.id, AMBIGUOUS_REFUND]);
+  }
+  const res = await ziina(env, "/refund", {
+    id: r.id, payment_intent_id: r.ziina_id, amount: r.amount_fils, currency_code: "AED", test: r.test,
+  }).catch((e) => (console.error(e), null));
+  const x = res ? await res.json().catch(() => null) : null;
+  if (res?.ok && valid(x)) return apply(x);
+  // Ziina refused the create: nothing exists, so it fails and the host follows up. Anything else is ambiguous.
+  const refused = res && res.status >= 400 && res.status < 500 && res.status !== 409 && res.status !== 429;
+  await sql.query("update refunds set status = case when $3 then 'failed' else status end, last_error = $2, updated_at = now() where id = $1 and status = 'pending'",
+    [r.id, refused ? `Ziina ${res.status}: ${x?.code ?? x?.message ?? "refused"}`.slice(0, 300) : AMBIGUOUS_REFUND, refused]);
+}
+
+// Host email for a cancellation, when a sender and HOST_NOTIFY_EMAIL are configured. One per booking (deliver()).
+async function notifyHostOfCancellation(sql, env, id) {
+  if (!env.RESEND_API_KEY || !env.HOST_NOTIFY_EMAIL) return "not configured";
+  const [b] = await sql.query(
+    `select b.id, b.booker_name, b.cancelled_at, d.starts_at, r.seats_released, r.amount_fils, r.status as refund_status, r.simulated
+     from bookings b join dinners d on d.id = b.dinner_id join refunds r on r.booking_id = b.id where b.id = $1 and b.status = 'cancelled'`, [id]);
+  if (!b) return "ineligible";
+  const ref = bookingRef(b.id), seats = `${b.seats_released} ${b.seats_released === 1 ? "seat" : "seats"}`;
+  const dinner = `${dubaiTime(b.starts_at, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}, ${dubaiTime(b.starts_at, { hour: "numeric", minute: "2-digit", hour12: true })}`;
+  const lines = [`${b.booker_name || "A guest"} cancelled booking ${ref} through Manage Booking.`, "",
+    `Dinner: ${dinner} (Dubai time)`, `Seats released to sale: ${seats}`,
+    `Refund: ${aedText(b.amount_fils)}, ${b.simulated ? "simulated" : "Ziina test mode"} (test policy). Its status is shown in the host dashboard.`, "",
+    "A’abali host dashboard"];
+  return deliver(sql, env, b.id, "host_cancellation", JSON.stringify({
+    from: EMAIL_FROM(env), to: [env.HOST_NOTIFY_EMAIL], subject: `Cancellation · ${ref} · ${seats} released`,
+    text: lines.join("\n"), html: `<div style="font:16px/1.5 Arial,sans-serif">${lines.map((l) => l ? `<p style="margin:0 0 6px">${escHtml(l)}</p>` : "").join("")}</div>`,
+  }));
+}
+
+// Scheduled retries for host cancellation emails, under the same rules as confirmations: deliver() reuses the stored
+// request while the provider's answer is uncertain (same key, same bytes), at least 2 minutes apart, up to 5 attempts
+// within 23 hours. When retries end (past Resend's 24-hour idempotency window, or no stored request to repeat) the
+// record is closed as failed and the stored request cleared. REFUND_TEST_SCOPE (checks only) limits this to one
+// check's bookings.
+// Shared by the scheduled email jobs (deliver() applies the same rules when it claims a record). `e` is the
+// email_deliveries row for the booking and kind, left-joined: no row yet, or not sent and eligible for a retry.
+const RETRY_DUE = `(e.booking_id is null or (e.status <> 'sent' and e.attempts < 5
+  and e.updated_at < now() - interval '2 minutes' and e.created_at > now() - interval '23 hours'))`;
+// Ends retries that can no longer be made safely: an uncertain send past Resend's 24-hour idempotency window, or one
+// with no stored request to repeat. Closes the record as failed and clears the stored request.
+function closeStaleDeliveries(sql, kind, scope) {
+  return sql.query(
+    `update email_deliveries e set status = 'failed', request_body = null, retrying_uncertain = false, attempts = 5,
+       last_error = 'Delivery could not be confirmed. Review in Resend.', updated_at = now()
+     from bookings b where b.id = e.booking_id and e.kind = $1 and e.status = 'sending'
+       and ($2::text is null or b.token_hash = $2)
+       and (e.created_at <= now() - interval '23 hours' or e.request_body is null)`, [kind, scope]);
+}
+
+async function sendDueHostCancellations(sql, env) {
+  if (!env.RESEND_API_KEY || !env.HOST_NOTIFY_EMAIL) return;
+  const scope = env.REFUND_TEST_SCOPE || null;
+  await closeStaleDeliveries(sql, "host_cancellation", scope);
+  const due = await sql.query(
+    `select b.id from bookings b join refunds r on r.booking_id = b.id
+     left join email_deliveries e on e.booking_id = b.id and e.kind = 'host_cancellation'
+     where b.status = 'cancelled' and b.cancelled_at > now() - interval '3 days' and ($1::text is null or b.token_hash = $1)
+       and ${RETRY_DUE}
+     order by b.cancelled_at limit 20`, [scope]);
+  for (const { id } of due) await notifyHostOfCancellation(sql, env, id).catch((e) => console.error("Host email", id, e.message));
+}
+
+// ---------- 24-hour reminder (Ticket 09) ----------
+// One reminder per booking, due from 24 hours before dinner until it starts, sent by the scheduled job (every 30
+// minutes, so it goes out between 24 and 23.5 hours before). Only confirmed bookings paid by a verified payment, and
+// not those whose sent confirmation already carried the arrival details (email_deliveries.arrival_included, recorded
+// when it was sent; a booking made inside 24 hours). The fact is stored, not recalculated from the dinner's current
+// time, so a dinner moved closer still reminds guests whose confirmation said details would follow. No record, an
+// unresolved or failed confirmation, or an older record without the fact: the reminder goes out. Cancelled and unconfirmed bookings are skipped. A dinner with no
+// exact address holds its reminders (the host sees it under Needs attention) until the address is added, while the dinner is
+// still ahead. REMINDER_TEST_SCOPE (checks only) limits the job to one check's bookings.
+const REMINDER_DUE = `b.status = 'confirmed' and p.ziina_id is not null and b.booker_email is not null
+  and d.starts_at > now() and d.starts_at <= now() + interval '24 hours'
+  and not exists (select 1 from email_deliveries ce where ce.booking_id = b.id and ce.kind = 'confirmation'
+                  and ce.status = 'sent' and ce.arrival_included)`;
+
+export function reminderEmail(b, link) {
+  const ref = bookingRef(b.id);
+  const when = `${dubaiLong(b.starts_at)} (Dubai time)`;
+  const first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
+  const rows = [["Booking reference", ref], ["Arrive", when], ["Venue", b.venue], ["Address", b.address],
+    ["Seats", `${b.seats} ${b.seats === 1 ? "seat" : "seats"}`], ["Guests", b.guests.map((g) => g.name).join(", ")]];
+  const note = b.arrival_details ? `Arrival and parking: ${b.arrival_details}` : "We look forward to seeing you.";
+  const text = [`Hi ${first},`, "", "Your A’abali dinner is coming up. Here is everything you need to arrive.", "",
+    ...rows.map(([k, v]) => `${k}: ${v}`), "", note, "",
+    `Manage your booking: ${link}`, "This link is private to your booking. Please don’t forward it.", "",
+    "A’abali Supper Club · Dubai"].join("\n");
+  const html = emailHtml({ heading: "See you at A’abali", intro: `Hi ${first}, your dinner is coming up. Here is everything you need to arrive.`,
+    rows, note, link, ref });
+  return { subject: `Your A’abali dinner · ${dubaiLong(b.starts_at)} · ${ref}`, text, html };
+}
+
+// Re-reads the booking and dinner just before sending, so a cancellation or a dinner edit since the job picked the
+// booking is respected. Retries reuse the stored request (deliver()).
+export async function sendReminder(sql, env, bookingId, scope = null) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) throw new Error("RESEND_API_KEY and SITE_URL are required to send email");
+  const [b] = await sql.query(
+    `${BOOKING_VIEW} join payments p on p.id = b.confirmed_payment_id
+     where b.id = $1 and ${REMINDER_DUE} and ($2::text is null or b.token_hash = $2)`, [bookingId, scope]);
+  if (!b) return "ineligible";
+  if (!b.address.trim()) return "held"; // no address yet: nothing is claimed, so the next run looks again
+  const message = reminderEmail(b, `${env.SITE_URL.replace(/\/$/, "")}/manage#${await manageToken(env, b.id)}`);
+  return deliver(sql, env, b.id, "reminder", JSON.stringify({ from: EMAIL_FROM(env), to: [b.booker_email], ...message }));
+}
+
+async function sendDueReminders(sql, env) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) return;
+  const scope = env.REMINDER_TEST_SCOPE || null;
+  await closeStaleDeliveries(sql, "reminder", scope);
+  const due = await sql.query(
+    `select b.id from bookings b join dinners d on d.id = b.dinner_id join payments p on p.id = b.confirmed_payment_id
+     left join email_deliveries e on e.booking_id = b.id and e.kind = 'reminder'
+     where ${REMINDER_DUE} and btrim(d.address) <> '' and ($1::text is null or b.token_hash = $1) and ${RETRY_DUE}
+     order by d.starts_at limit 50`, [scope]);
+  for (const { id } of due) await sendReminder(sql, env, id, scope).catch((e) => console.error("Reminder", id, e.message));
+}
+
+const dubaiTime = (d, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", ...opts }).format(new Date(d));
+const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const aedText = (fils) => `AED ${(fils / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+
+// Plain text and HTML from the same rows. Arrival details go in only for bookings made within 24 hours of dinner
+// (spec); everyone else gets them in the reminder (Ticket 09). Whether they went in is recorded with the delivery.
+export function confirmationEmail(b, link) {
+  const ref = bookingRef(b.id);
+  const when = dubaiLong(b.starts_at);
+  const seats = `${b.seats} ${b.seats === 1 ? "seat" : "seats"}`;
+  const first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
+  const withArrival = confirmationHasArrival(b);
+  const cancelBy = new Date(new Date(b.starts_at).getTime() - CANCEL_DAYS * 864e5);
+  const rows = [["Booking reference", ref], ["Dinner", `${when} (Dubai time)`], ["Venue", b.venue],
+    ...(withArrival ? [["Address", b.address]] : []), ["Seats", seats],
+    ["Guests", b.guests.map((g) => g.name).join(", ")], ["Paid", aedText(b.seats * b.unit_price_fils)],
+    ["Cancel for a refund", cancelBy > Date.now() ? `By ${dubaiLong(cancelBy)} (Dubai time), from Manage your booking`
+      : `Closed: cancellation ends ${CANCEL_DAYS} days before dinner`]];
+  // The exact address and parking are on the private Manage Booking page from confirmation (Ticket 12 correction);
+  // the 24-hour reminder repeats them. Bookings made inside 24 hours get them here too.
+  const arrival = withArrival ? `${b.arrival_details || "We look forward to seeing you."}
+Your private booking page has these details too.`
+    : b.booked_late ? "We’ll email the exact address and arrival details before dinner. They’ll also appear on your private booking page."
+    : b.address?.trim() ? "The exact address and parking details are on your private booking page now (button below). Your reminder the day before dinner repeats them."
+    : "The exact address and parking details will appear on your private booking page once they’re confirmed. Your reminder the day before dinner repeats them.";
+  const text = [`Hi ${first},`, "", "Your seats at A’abali Supper Club are confirmed.", "",
+    ...rows.map(([k, v]) => `${k}: ${v}`), "", arrival, "",
+    `Manage your booking: ${link}`, "This link is private to your booking. Please don’t forward it.", "",
+    "A’abali Supper Club · Dubai"].join("\n");
+  const html = emailHtml({ heading: "Your booking is confirmed", intro: `Hi ${first}, your seats are confirmed. Here are the details.`,
+    rows, note: arrival, link, ref });
+  return { subject: `Your A’abali booking is confirmed · ${ref}`, text, html };
+}
+
+// Arrival details count as sent only with the exact address; without it the reminder still goes out once it's added.
+export const confirmationHasArrival = (b) => Boolean(b.booked_late && b.address?.trim());
+
+// The guest email layout (confirmation, reminder). `note` is plain text; line breaks are kept.
+function emailHtml({ heading, intro, rows, note, link, ref, button = "Manage your booking" }) {
+  const td = "padding:10px 0;border-bottom:1px solid #d9cfbe;vertical-align:top";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#f5efe5;color:#1a1613;font:16px/1.5 Nunito,Arial,sans-serif">
+<div style="max-width:520px;margin:0 auto;padding:32px 20px">
+<p style="margin:0 0 4px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#5c544b">A’abali Supper Club</p>
+<h1 style="margin:0 0 16px;font-size:26px;line-height:1.2">${escHtml(heading)}</h1>
+<p style="margin:0 0 20px">${escHtml(intro)}</p>
+<table role="presentation" style="width:100%;border-collapse:collapse;border-top:1px solid #1a1613">
+${rows.map(([k, v]) => `<tr><td style="${td};color:#5c544b;width:42%">${k}</td><td style="${td};font-weight:700">${escHtml(v)}</td></tr>`).join("\n")}
+</table>
+<p style="margin:20px 0">${escHtml(note).replace(/\n/g, "<br>")}</p>
+<p style="margin:28px 0 8px"><a href="${escHtml(link)}" style="display:inline-block;background:#e1251b;color:#fff;text-decoration:none;font-weight:700;padding:14px 28px;border-radius:3px">${escHtml(button)}</a></p>
+<p style="margin:0 0 28px;font-size:14px;color:#5c544b">This link is private to your booking. Please don’t forward it. Quote ${ref} if you contact us.</p>
+<p style="margin:0;font-size:13px;color:#5c544b">A’abali Supper Club · Dubai</p>
+</div></body></html>`;
+}
+
+// "Saturday 12 December 2026 at 7:30 pm", Dubai time. Built from single fields: ICU versions disagree on the commas
+// in a combined long date.
+function dubaiLong(at) {
+  const part = (o) => dubaiTime(at, o);
+  return `${part({ weekday: "long" })} ${part({ day: "numeric" })} ${part({ month: "long" })} ${part({ year: "numeric" })} at ${part({ hour: "numeric", minute: "2-digit", hour12: true })}`;
+}
+
+// Claim the message before sending. Reuse its exact bytes while provider acceptance is uncertain.
+// The payment settlement hook and production retry schedule belong to Ticket 03.
+// ponytail: `p.test` keeps confirmations to test payments until live payments are approved (after Ticket 13).
+export async function sendConfirmation(sql, env, bookingId, scope = null) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) throw new Error("RESEND_API_KEY and SITE_URL are required to send email");
+  const [b] = await sql.query(
+    `${BOOKING_VIEW} join payments p on p.id = b.confirmed_payment_id
+     where b.id = $1 and b.status = 'confirmed' and p.ziina_id is not null and p.test
+       and b.booker_email is not null and ($2::text is null or b.token_hash = $2)`, [bookingId, scope]);
+  if (!b) return "ineligible";
+  const message = confirmationEmail(b, `${env.SITE_URL.replace(/\/$/, "")}/manage#${await manageToken(env, b.id)}`);
+  return deliver(sql, env, b.id, "confirmation", JSON.stringify({ from: EMAIL_FROM(env), to: [b.booker_email], ...message }),
+    confirmationHasArrival(b));
+}
+
+const EMAIL_FROM = (env) => env.EMAIL_FROM || "A’abali Supper Club <onboarding@resend.dev>";
+
+// One email of each kind per booking (email_deliveries), sent through Resend under the key "<kind>/<booking id>".
+// Claim the message before sending. Reuse its exact bytes while provider acceptance is uncertain.
+// `arrivalIncluded` (confirmations) describes requestBody and is kept or replaced together with the stored request.
+async function deliver(sql, env, bookingId, kind, requestBody, arrivalIncluded = null) {
+  const [claim] = await sql.query(
+    `insert into email_deliveries (booking_id, kind, request_body, arrival_included) values ($1, $3, $2, $4)
+     on conflict (booking_id, kind) do update set status = 'sending', attempts = email_deliveries.attempts + 1, updated_at = now(),
+       arrival_included = case when email_deliveries.request_body is null then excluded.arrival_included else email_deliveries.arrival_included end,
+       request_body = coalesce(email_deliveries.request_body, excluded.request_body),
+       retrying_uncertain = email_deliveries.status = 'sending'
+       where email_deliveries.status <> 'sent' and email_deliveries.attempts < 5
+         and (email_deliveries.status <> 'sending' or email_deliveries.request_body is not null)
+         and email_deliveries.updated_at < now() - interval '2 minutes' and email_deliveries.created_at > now() - interval '23 hours'
+     returning attempts, request_body, retrying_uncertain`, [bookingId, requestBody, kind, arrivalIncluded]);
+  if (!claim) return "skipped"; // already sent, or another attempt is in flight or too recent
+
+  let r = null, body = null;
+  try {
+    r = await fetch(`${env.RESEND_API_URL || "https://api.resend.com"}/emails`, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", "idempotency-key": `${kind}/${bookingId}` },
+      body: claim.request_body,
+    });
+    body = await r.json().catch(() => null);
+  } catch (e) {
+    body = { message: e.message };
+  }
+  if (r?.ok && body?.id) {
+    await sql.query(
+      "update email_deliveries set status = 'sent', provider_id = $2, last_error = null, sent_at = now(), updated_at = now(), request_body = null, retrying_uncertain = false where booking_id = $1 and kind = $3 and status <> 'sent'",
+      [bookingId, body.id, kind]);
+    return "sent";
+  }
+  // A refusal of a retry does not establish whether the earlier request was accepted.
+  const conflict = r?.status === 409 && body?.name === "invalid_idempotent_request";
+  const refused = !claim.retrying_uncertain && r && r.status >= 400 && r.status < 500 && r.status !== 409 && r.status !== 429;
+  const terminal = conflict || claim.attempts >= 5;
+  const result = refused || terminal ? "failed" : "sending";
+  await sql.query(
+    `update email_deliveries set status = $2, last_error = $3, updated_at = now(),
+       request_body = case when $2 = 'failed' then null else request_body end,
+       retrying_uncertain = $2 = 'sending' and retrying_uncertain,
+       attempts = case when $5 then 5 else attempts end
+     where booking_id = $1 and kind = $6 and status <> 'sent' and attempts = $4`,
+    [bookingId, result, terminal && !refused ? "Delivery could not be confirmed. Review in Resend." :
+      `${r?.status ?? "network"}: ${body?.name ?? "no response"}`, claim.attempts, terminal, kind]);
+  return result === "failed" ? "failed" : "uncertain";
+}
+
+// With a scope (CONFIRMATION_TEST_SCOPE, checks only) it makes first sends for that check's bookings. Without one (the
+// scheduled job) it retries confirmations settle() attempted and recovers a booking confirmed by a verified payment
+// whose first send never created a record (the request stopped after settlement), once it is 2 minutes old so the
+// settling request has had its turn. deliver()'s record keeps it to one email either way.
+async function sendDueConfirmations(sql, env, scope, venue = null) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) return;
+  await sql.query(
+    `update email_deliveries e set status = 'failed', request_body = null, retrying_uncertain = false, attempts = 5,
+       last_error = 'Delivery could not be confirmed. Review in Resend.', updated_at = now()
+     from bookings b where b.id = e.booking_id and ($1::text is null or b.token_hash = $1) and e.kind = 'confirmation' and e.status = 'sending'
+       and ($2::text is null or b.dinner_id in (select id from dinners where venue = $2))
+       and (e.created_at <= now() - interval '23 hours' or e.request_body is null)`, [scope, venue]);
+  const due = await sql.query(
+    `select b.id from bookings b join payments p on p.id = b.confirmed_payment_id join dinners d on d.id = b.dinner_id
+     left join email_deliveries e on e.booking_id = b.id and e.kind = 'confirmation'
+     where b.status = 'confirmed' and p.ziina_id is not null and p.test and ($1::text is null or b.token_hash = $1)
+       and ($2::text is null or d.venue = $2)
+       and p.resolution = 'confirmed'
+       and ($1::text is not null or e.booking_id is not null or b.confirmed_at < now() - interval '2 minutes')
+       and b.confirmed_at > now() - interval '3 days'
+       and b.booker_email is not null
+       and (e.booking_id is null or (e.status <> 'sent' and e.attempts < 5
+         and e.updated_at < now() - interval '2 minutes' and e.created_at > now() - interval '23 hours'))
+     order by b.confirmed_at limit 20`, [scope, venue]);
+  for (const { id } of due) await sendConfirmation(sql, env, id, scope).catch((e) => console.error("Confirmation email", id, e.message));
+}
+
+// ---------- Post-dinner feedback (Ticket 10) ----------
+// One survey email per confirmed, paid booking, to the original buyer, at 11 a.m. Dubai time the day after the dinner
+// (the scheduled job runs every 30 minutes, so it goes out between 11:00 and 11:30). Skipped: cancelled bookings and
+// whole-group no-shows (bookings.no_show_at, set by the host). Eligibility is checked again just before sending, and
+// sending goes through deliver() (one record, key "feedback/<booking id>", safe retries). The send window closes 3 days
+// after the due time. A missed run can catch up within that window, including for a recent dinner at rollout.
+// The link is /feedback#<id>.<HMAC("feedback:" + id)>: the same secret as Manage Booking, a different purpose, so
+// neither link opens the other page. It accepts one response per booking without sign-in.
+// FEEDBACK_TEST_SCOPE (checks only, or REMINDER_TEST_SCOPE, which the other checks already set) limits the job to
+// one check's bookings.
+const FEEDBACK_DUE_AT = `((date_trunc('day', d.starts_at at time zone 'Asia/Dubai') + interval '1 day 11 hours') at time zone 'Asia/Dubai')`;
+const FEEDBACK_OPEN = `b.status = 'confirmed' and b.no_show_at is null and b.booker_email is not null
+  and p.ziina_id is not null and p.resolution = 'confirmed' and d.starts_at <= now()`;
+const FEEDBACK_DUE = `${FEEDBACK_OPEN} and now() >= ${FEEDBACK_DUE_AT} and now() < ${FEEDBACK_DUE_AT} + interval '3 days'
+  and not exists (select 1 from feedback f where f.booking_id = b.id)`;
+const FEEDBACK_TEXT_MAX = 600;
+
+export function feedbackEmail(b, link) {
+  const ref = bookingRef(b.id);
+  const first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
+  const rows = [["Booking reference", ref], ["Dinner", `${dubaiLong(b.starts_at)} (Dubai time)`]];
+  const note = "It takes a minute: a rating from 1 to 5 and two optional questions. You choose whether we may quote you.";
+  const text = [`Hi ${first},`, "", "Thank you for joining us at A’abali. We’d love to hear how the evening was.", "",
+    ...rows.map(([k, v]) => `${k}: ${v}`), "", note, "",
+    `Share your feedback: ${link}`, "This link is private to your booking. Please don’t forward it.", "",
+    "A’abali Supper Club · Dubai"].join("\n");
+  const html = emailHtml({ heading: "How was your evening?", intro: `Hi ${first}, thank you for joining us at A’abali. We’d love to hear how the evening was.`,
+    rows, note, link, ref, button: "Share your feedback" });
+  return { subject: `How was your A’abali dinner? · ${ref}`, text, html };
+}
+
+export async function sendFeedbackRequest(sql, env, bookingId, scope = null) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) throw new Error("RESEND_API_KEY and SITE_URL are required to send email");
+  const [b] = await sql.query(
+    `${BOOKING_VIEW} join payments p on p.id = b.confirmed_payment_id
+     where b.id = $1 and ${FEEDBACK_DUE} and ($2::text is null or b.token_hash = $2)`, [bookingId, scope]);
+  if (!b) return "ineligible"; // cancelled, marked no-show, answered, or out of the window since it was picked
+  const message = feedbackEmail(b, `${env.SITE_URL.replace(/\/$/, "")}/feedback#${await manageToken(env, b.id, "feedback")}`);
+  return deliver(sql, env, b.id, "feedback", JSON.stringify({ from: EMAIL_FROM(env), to: [b.booker_email], ...message }));
+}
+
+async function sendDueFeedback(sql, env) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) return;
+  const scope = env.FEEDBACK_TEST_SCOPE || env.REMINDER_TEST_SCOPE || null;
+  await closeStaleDeliveries(sql, "feedback", scope);
+  const due = await sql.query(
+    `select b.id from bookings b join dinners d on d.id = b.dinner_id join payments p on p.id = b.confirmed_payment_id
+     left join email_deliveries e on e.booking_id = b.id and e.kind = 'feedback'
+     where ${FEEDBACK_DUE} and ($1::text is null or b.token_hash = $1) and ${RETRY_DUE}
+     order by d.starts_at limit 50`, [scope]);
+  for (const { id } of due) await sendFeedbackRequest(sql, env, id, scope).catch((e) => console.error("Feedback email", id, e.message));
+}
+
+// GET /api/feedback (x-feedback-token): what the survey page shows, and the response if one was sent.
+// POST /api/feedback: one response per booking; a repeat (or a second tab) gets the stored one back unchanged.
+export function validateFeedback(v) {
+  const rating = v?.rating;
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return { error: "Choose a rating from 1 to 5" };
+  const text = (x) => (typeof x === "string" ? x.trim() : x == null ? "" : null);
+  const stoodOut = text(v.stoodOut), improve = text(v.improve);
+  if (stoodOut === null || improve === null) return { error: "Answers must be text" };
+  if (stoodOut.length > FEEDBACK_TEXT_MAX || improve.length > FEEDBACK_TEXT_MAX) return { error: `Keep each answer to ${FEEDBACK_TEXT_MAX} characters or fewer` };
+  if (v.quoteOk !== undefined && typeof v.quoteOk !== "boolean") return { error: "Quote permission must be yes or no" };
+  return { rating, stoodOut, improve, quoteOk: v.quoteOk === true };
+}
+const FEEDBACK_LINK = "This feedback link isn’t valid.";
+async function feedbackView(sql, id) {
+  const [b] = await sql.query(
+    `select b.id, b.booker_name, d.starts_at, f.rating, f.stood_out, f.improve, f.quote_ok, f.created_at as answered_at
+     from bookings b join dinners d on d.id = b.dinner_id join payments p on p.id = b.confirmed_payment_id
+     left join feedback f on f.booking_id = b.id
+     where b.id = $1 and ${FEEDBACK_OPEN}`, [id]);
+  if (!b) return null;
+  return { reference: bookingRef(b.id), firstName: (b.booker_name ?? "").trim().split(/\s+/)[0] || null,
+    startsAt: new Date(b.starts_at).toISOString(), maxLength: FEEDBACK_TEXT_MAX,
+    response: b.rating == null ? null : { rating: b.rating, stoodOut: b.stood_out, improve: b.improve, quoteOk: b.quote_ok,
+      at: new Date(b.answered_at).toISOString() } };
+}
+async function feedback(req, sql, env, url) {
+  const id = await manageBookingId(env, req.headers.get("x-feedback-token"), "feedback");
+  if (req.method === "POST" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
+  // A booking that was cancelled or marked a no-show, or whose dinner hasn't happened, opens nothing (same 404).
+  if (!id || !(await feedbackView(sql, id))) return err(404, FEEDBACK_LINK);
+  if (req.method === "GET") return json(await feedbackView(sql, id));
+  const v = validateFeedback(await req.json().catch(() => null));
+  if (v.error) return err(400, v.error);
+  const [row] = await sql.query(
+    `insert into feedback (booking_id, rating, stood_out, improve, quote_ok)
+     select b.id, $2, $3, $4, $5 from bookings b join dinners d on d.id = b.dinner_id join payments p on p.id = b.confirmed_payment_id
+     where b.id = $1 and ${FEEDBACK_OPEN}
+     on conflict (booking_id) do nothing returning booking_id`, [id, v.rating, v.stoodOut, v.improve, v.quoteOk]);
+  const view = await feedbackView(sql, id);
+  return view ? json({ ...view, justSent: !!row }, row ? 201 : 200) : err(404, FEEDBACK_LINK);
+}
+
+// Host: mark or undo a whole-group no-show (nobody from the booking came). Only for a confirmed booking whose dinner
+// has started. It changes feedback eligibility only: booking, payment, refund and seat counts stay as they are.
+async function setNoShow(req, sql, dinnerId, bookingId) {
+  const body = await req.json().catch(() => null);
+  if (typeof body?.noShow !== "boolean") return err(400, "Send { noShow: true | false }");
+  const [row] = await sql.query(
+    `update bookings b set no_show_at = case when $3 then coalesce(b.no_show_at, now()) end
+     from dinners d where b.id = $1 and b.dinner_id = $2 and d.id = b.dinner_id and b.status = 'confirmed' and d.starts_at <= now()
+     returning b.id`, [bookingId, dinnerId, body.noShow]);
+  if (!row) return err(409, "Only a confirmed booking can be marked as a no-show, once the dinner has started.");
+  return dinnerBookings(sql, dinnerId);
+}
+
+// ---------- Host bookings and kitchen (Ticket 06) ----------
+// Bookings that matter to the host for one dinner: confirmed, live holds, and any booking holding a payment resolved
+// as refund_needed (whatever its note says). A refund on a confirmed booking is an extra (duplicate) payment. Booking and payment states are reported separately; the kitchen view is
+// built from the same guest rows on the client.
+async function dinnerBookings(sql, id) {
+  const [[d], rows] = await sql.transaction((tx) => [
+    tx.query(
+      `select d.capacity, (select coalesce(sum(seats), 0) from bookings where dinner_id = d.id and status = 'confirmed')::int as confirmed,
+              (select coalesce(sum(seats), 0) from bookings where dinner_id = d.id and status = 'held' and hold_expires_at > now())::int as held,
+              -- Ticket 09/12: reminders due but held because the dinner has no exact address.
+              (select count(*)::int from bookings b join payments p on p.id = b.confirmed_payment_id
+               where b.dinner_id = d.id and ${REMINDER_DUE} and btrim(d.address) = ''
+                 and not exists (select 1 from email_deliveries e where e.booking_id = b.id and e.kind = 'reminder' and e.status = 'sent')) as reminders_on_hold
+       from dinners d where d.id = $1`, [id]),
+    tx.query(
+      `select b.id, b.seats, b.status, b.hold_expires_at > now() as live, b.hold_expires_at, b.created_at,
+              b.booker_name, b.booker_email, b.booker_phone, p.status as pay_status, p.test, r.refunds, r.refund_note,
+              b.cancelled_at, b.cancelled_by, c.status as cancel_refund, c.amount_fils as cancel_refund_fils,
+              c.seats_released, c.simulated, c.last_error as cancel_refund_error,
+              b.no_show_at, (select starts_at <= now() from dinners where id = b.dinner_id) as started,
+              f.rating, f.stood_out, f.improve, f.quote_ok, f.created_at as feedback_at,
+              (select status from email_deliveries where booking_id = b.id and kind = 'feedback') as feedback_email,
+              coalesce((select json_agg(json_build_object('seat', g.seat_no, 'name', g.name, 'allergies', g.allergies,
+                                                          'diet', g.diet, 'notes', g.notes) order by g.seat_no)
+                        from booking_guests g where g.booking_id = b.id), '[]') as guests
+       from bookings b
+       left join lateral (select status, test from payments where booking_id = b.id order by created_at desc limit 1) p on true
+       left join lateral (select count(*)::int as refunds, (array_agg(nullif(btrim(note), '') order by created_at desc))[1] as refund_note
+                          from payments where booking_id = b.id and resolution = 'refund_needed') r on true
+       left join refunds c on c.booking_id = b.id
+       left join feedback f on f.booking_id = b.id
+       where b.dinner_id = $1
+         and (b.status in ('confirmed', 'cancelled') or (b.status = 'held' and b.hold_expires_at > now()) or r.refunds > 0)
+       order by b.created_at`, [id]),
+  ], { isolationLevel: "RepeatableRead", readOnly: true });
+  if (!d) return err(404, "Dinner not found");
+  const PAY = { requires_payment_instrument: "awaiting", requires_user_action: "awaiting", creating: "awaiting",
+    pending: "processing", completed: "paid", failed: "failed", canceled: "cancelled" };
+  const lc = (t) => t[0].toLowerCase() + t.slice(1);
+  // Ticket 08: a cancellation needs the host until its refund completes.
+  const CANCEL_REFUND = { pending: "refund_pending", completed: "refunded", failed: "refund_failed" };
+  // A cancelled booking can owe two refunds: its cancellation refund and an extra (duplicate) payment. Each stays in
+  // Needs attention until it is settled, independently of the other.
+  const extra = (b) => `${b.refunds === 1 ? "An extra payment was" : `${b.refunds} extra payments were`} received and ${b.refunds === 1 ? "needs" : "need"} a refund.`;
+  const cancelledAttention = (b) => [
+    b.cancel_refund === "completed" ? (b.refunds ? "Cancelled by the guest; the cancellation refund is complete." : null)
+      : !b.cancel_refund ? `Cancelled by the guest; ${b.seats} ${b.seats === 1 ? "seat" : "seats"} released. No refund record was found for this cancellation, so check in Ziina whether a refund is owed.`
+      : `Cancelled by the guest; ${b.seats_released} ${b.seats_released === 1 ? "seat" : "seats"} released. ${b.cancel_refund === "failed"
+        ? b.simulated ? "The simulated refund failed and needs following up."
+          : `The refund failed${b.cancel_refund_error ? ` (${lc(b.cancel_refund_error)})` : ""} and needs following up.`
+        : b.cancel_refund_error ? `The refund needs review: ${lc(b.cancel_refund_error)}` : `The ${b.simulated ? "simulated " : ""}refund is pending.`}`,
+    b.refunds ? extra(b) : null,
+  ].filter(Boolean).join(" ") || null;
+  const attention = (b) =>
+    b.status === "cancelled" ? cancelledAttention(b)
+    : !b.refunds ? null
+    : b.status === "confirmed"
+      ? `Booking confirmed. ${extra(b)}`
+      : `Paid, but not confirmed${b.refund_note ? ` (${lc(b.refund_note)})` : ""}. ${b.refunds === 1 ? "A refund is" : `${b.refunds} refunds are`} needed.`;
+  return json({
+    capacity: d.capacity, confirmedSeats: d.confirmed, heldSeats: d.held, remindersOnHold: d.reminders_on_hold,
+    bookings: rows.map((b) => ({
+      id: b.id, reference: bookingRef(b.id), seats: b.seats, createdAt: new Date(b.created_at).toISOString(),
+      holdExpiresAt: new Date(b.hold_expires_at).toISOString(),
+      booking: b.status === "held" && !b.live ? "expired" : b.status, // held | confirmed | released | expired
+      // paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
+      payment: b.status === "cancelled" && b.cancel_refund ? CANCEL_REFUND[b.cancel_refund]
+        : b.refunds ? (b.status === "confirmed" ? "paid_extra_refund" : "refund_needed") : PAY[b.pay_status] ?? "none",
+      refundsNeeded: b.refunds,
+      cancellation: b.status !== "cancelled" ? null : {
+        by: b.cancelled_by, at: new Date(b.cancelled_at).toISOString(), seatsReleased: b.seats_released ?? b.seats,
+        refund: b.cancel_refund ? { status: b.cancel_refund, amountFils: b.cancel_refund_fils, simulated: b.simulated } : null,
+      },
+      test: !!b.test,
+      attention: attention(b),
+      booker: { name: b.booker_name, email: b.booker_email, phone: b.booker_phone },
+      guests: b.guests,
+      // Ticket 10
+      noShow: !!b.no_show_at, canMarkNoShow: b.status === "confirmed" && b.started,
+      feedbackEmail: b.feedback_email, // null | sending | sent | failed
+      feedback: b.rating == null ? null : { rating: b.rating, stoodOut: b.stood_out, improve: b.improve, quoteOk: b.quote_ok,
+        at: new Date(b.feedback_at).toISOString() },
+    })),
+  });
+}
+
+// ---------- Menus and photo album (Ticket 05) ----------
+
+// Menu rows and the confirmed flag are saved together in one transaction: the dinner's whole menu is replaced.
+export function validateMenu(b) {
+  if (!b || typeof b !== "object" || typeof b.confirmed !== "boolean" || !Array.isArray(b.items)) return { error: "Send { confirmed, items }" };
+  if (b.items.length > 20) return { error: "A menu can have at most 20 dishes" };
+  const items = [];
+  for (const [i, it] of b.items.entries()) {
+    const course = String(it?.course ?? "").trim(), name = String(it?.name ?? "").trim(), description = String(it?.description ?? "").trim();
+    if (!name || name.length > 120) return { error: `Dish ${i + 1} needs a name (up to 120 characters)` };
+    if (course.length > 40) return { error: `Dish ${i + 1}: the course label can be up to 40 characters` };
+    if (description.length > 300) return { error: `Dish ${i + 1}: the description can be up to 300 characters` };
+    items.push({ position: i + 1, course, name, description });
+  }
+  if (b.confirmed && !items.length) return { error: "Add at least one dish before marking the menu confirmed" };
+  return { confirmed: b.confirmed, items };
+}
+
+// ---------- Dinner cash: expenses and balance (Ticket 11) ----------
+// A dinner summary from Neon records, not a Ziina payout (Ziina fees and settlement timing are not recorded here).
+// Captured sales: completed payments. Completed refunds: refunds Ziina (or the simulation) completed. Balance: captured
+// sales less completed refunds less expenses. Pending and failed refunds, and extra payments still owed back
+// (resolution refund_needed), are shown but not deducted. Live totals leave out test payments and every refund that is
+// simulated or belongs to a test payment; that activity is reported separately as test activity.
+const EXPENSE_MAX_FILS = 100000000; // AED 1,000,000 per line
+
+export function validateExpense(b) {
+  const description = typeof b?.description === "string" ? b.description.trim() : "";
+  if (!description || description.length > 120) return { error: "Add a description of up to 120 characters" };
+  if (!/^\d{1,7}(\.\d{1,2})?$/.test(String(b?.amount ?? "").trim())) return { error: "Amount must be in AED, e.g. 450 or 450.50" };
+  const amountFils = Math.round(Number(String(b.amount).trim()) * 100);
+  if (amountFils < 1 || amountFils > EXPENSE_MAX_FILS) return { error: "Amount must be more than AED 0 and at most AED 1,000,000" };
+  return { description, amountFils };
+}
+
+async function dinnerCash(req, sql, dinnerId, part, expenseId) {
+  if (!UUID.test(dinnerId) || (expenseId && !UUID.test(expenseId))) return err(404, "Not found");
+  if (part === "cash") return req.method === "GET" && !expenseId ? cashSummary(sql, dinnerId) : err(404, "Not found");
+  // Every write bumps dinners.cash_version in the same transaction (which also lines up concurrent writes on the
+  // dinner row). Summaries carry the version, so the dashboard can ignore a response older than one it has shown.
+  const bump = (tx) => tx.query("update dinners set cash_version = cash_version + 1 where id = $1 returning id", [dinnerId]);
+  if (req.method === "DELETE" && expenseId) {
+    const [, gone] = await sql.transaction((tx) => [bump(tx),
+      tx.query("delete from expenses where id = $1 and dinner_id = $2 returning id", [expenseId, dinnerId])]);
+    return gone.length ? cashSummary(sql, dinnerId) : err(404, "That expense isn’t on this dinner.");
+  }
+  if (req.method !== (expenseId ? "PUT" : "POST")) return err(404, "Not found");
+  const body = await req.json().catch(() => null);
+  const v = validateExpense(body);
+  if (v.error) return err(400, v.error);
+  // Both statements name the dinner, so an expense can only be added to, or corrected on, its own dinner.
+  if (expenseId) {
+    const [, row] = await sql.transaction((tx) => [bump(tx),
+      tx.query("update expenses set description = $3, amount_fils = $4, updated_at = now() where id = $1 and dinner_id = $2 returning id",
+        [expenseId, dinnerId, v.description, v.amountFils])]);
+    return row.length ? cashSummary(sql, dinnerId) : err(404, "That expense isn’t on this dinner.");
+  }
+  // Add is safe to retry: the dashboard sends a new id with each submission and the same id when it retries one whose
+  // answer was lost. A retry finds its row already there and changes nothing; a new submission with the same
+  // description and amount gets its own id, so it is a second row.
+  if (!UUID.test(body?.id ?? "")) return err(400, "Send an id (a new UUID) with each new expense");
+  const [dinner, inserted, [row]] = await sql.transaction((tx) => [bump(tx),
+    tx.query(`insert into expenses (id, dinner_id, description, amount_fils) select $4, id, $2, $3 from dinners where id = $1
+              on conflict (id) do nothing returning id`, [dinnerId, v.description, v.amountFils, body.id]),
+    tx.query("select dinner_id, description, amount_fils from expenses where id = $1", [body.id])]);
+  if (!dinner.length) return err(404, "Dinner not found");
+  if (inserted.length) return cashSummary(sql, dinnerId, 201);
+  if (row.dinner_id !== dinnerId || row.description !== v.description || row.amount_fils !== v.amountFils)
+    return err(409, "That expense was already added with different details. The list has been refreshed; correct it there.");
+  return cashSummary(sql, dinnerId); // the same submission again: already added
+}
+
+async function cashSummary(sql, id, status = 200) {
+  const [[d], [pay], refunds, prices, expenses] = await sql.transaction((tx) => [
+    tx.query("select price_fils, cash_version from dinners where id = $1", [id]),
+    tx.query(
+      `select coalesce(sum(p.amount_fils) filter (where not p.test), 0)::int as live_fils, count(*) filter (where not p.test)::int as live_n,
+              coalesce(sum(p.amount_fils) filter (where p.test), 0)::int as test_fils, count(*) filter (where p.test)::int as test_n,
+              coalesce(sum(p.amount_fils) filter (where not p.test and p.resolution = 'refund_needed'), 0)::int as owed_fils,
+              count(*) filter (where not p.test and p.resolution = 'refund_needed')::int as owed_n
+       from payments p join bookings b on b.id = p.booking_id where b.dinner_id = $1 and p.status = 'completed'`, [id]),
+    tx.query(
+      `select r.status, (not r.simulated and p.test is false) as live, count(*)::int as n, sum(r.amount_fils)::int as fils
+       from refunds r join bookings b on b.id = r.booking_id left join payments p on p.id = r.payment_id
+       where b.dinner_id = $1 group by 1, 2`, [id]),
+    tx.query(
+      `select unit_price_fils, sum(seats)::int as seats from bookings
+       where dinner_id = $1 and status in ('confirmed', 'cancelled') group by 1 order by 1`, [id]),
+    tx.query("select id, description, amount_fils, updated_at from expenses where dinner_id = $1 order by created_at, id", [id]),
+  ], { isolationLevel: "RepeatableRead", readOnly: true }); // one snapshot: the version matches the totals
+  if (!d) return err(404, "Dinner not found");
+  const refund = (live, st) => {
+    const r = refunds.find((x) => x.live === live && x.status === st);
+    return { fils: r?.fils ?? 0, count: r?.n ?? 0 };
+  };
+  const expensesFils = expenses.reduce((n, e) => n + e.amount_fils, 0);
+  const completed = refund(true, "completed");
+  return json({
+    cashVersion: d.cash_version,
+    priceFils: d.price_fils,
+    bookedPrices: prices.map((p) => ({ unitPriceFils: p.unit_price_fils, seats: p.seats })),
+    live: {
+      capturedFils: pay.live_fils, payments: pay.live_n,
+      refunds: { completed, pending: refund(true, "pending"), failed: refund(true, "failed") },
+      owedBack: { fils: pay.owed_fils, count: pay.owed_n },
+      expensesFils, balanceFils: pay.live_fils - completed.fils - expensesFils,
+    },
+    test: { capturedFils: pay.test_fils, payments: pay.test_n,
+      refunds: { completed: refund(false, "completed"), pending: refund(false, "pending"), failed: refund(false, "failed") } },
+    expenses: expenses.map((e) => ({ id: e.id, description: e.description, amountFils: e.amount_fils, updatedAt: new Date(e.updated_at).toISOString() })),
+  }, status);
+}
+
+async function saveMenu(sql, id, body) {
+  const v = validateMenu(body);
+  if (v.error) return err(400, v.error);
+  const [updated] = await sql.transaction((tx) => [
+    tx.query("update dinners set menu_confirmed = $2, updated_at = now() where id = $1 returning id", [id, v.confirmed]),
+    tx.query("delete from menu_items where dinner_id = $1", [id]),
+    tx.query(
+      `insert into menu_items (dinner_id, position, course, name, description)
+       select $1, m.position, m.course, m.name, m.description from jsonb_to_recordset($2::jsonb) as m(position int, course text, name text, description text)
+       where exists (select 1 from dinners where id = $1)`,
+      [id, JSON.stringify(v.items)]),
+  ]);
+  if (!updated.length) return err(404, "Dinner not found");
+  return json({ menuConfirmed: v.confirmed, menu: v.items.map(({ position, ...rest }) => rest) });
+}
+
+// The supplied photography the host can choose from. `showsPeople` is set from the photos themselves (guests or team
+// members other than the host are visible) and can't be changed by the host. Photos with people are stored under
+// public/photos/ and served only through servePhoto() below; the rest are plain static assets.
+const PHOTO_LIBRARY = [
+  { file: "dsc05402", alt: "A place setting with a printed card on the plate, candles and glasses", showsPeople: false },
+  { file: "dsc05394", alt: "The host plating baked pasta onto rows of white plates", showsPeople: false },
+  { file: "dsc05418", alt: "Guests talking along the candlelit table under strung lights", showsPeople: true },
+  { file: "dsc05437", alt: "Plates of crisp pastry rolls with pomegranate seeds", showsPeople: false },
+  { file: "dsc05420", alt: "A guest filling in a prompt card about a childhood dish", showsPeople: true },
+  { file: "dsc05432", alt: "The host standing at the table, talking with guests", showsPeople: true },
+  { file: "dsc05384", alt: "The host and her team plating dishes along a long table", showsPeople: true },
+  { file: "dsc05413", alt: "Rows of plates of stuffed vine leaves with lemon and pomegranate", showsPeople: false },
+  { file: "dsc05431", alt: "Guests talking around the candlelit table", showsPeople: true },
+  { file: "dsc05410", alt: "The long dinner table under strung lights, candles lit before guests arrive", showsPeople: false },
+  { file: "dsc05389", alt: "The host smiling, holding two plates of baked pasta", showsPeople: false },
+  { file: "dsc05401", alt: "The long table set with candles and glasses under strung lights, before guests arrive", showsPeople: false },
+  { file: "dsc05390", alt: "The host smiling in her apron, holding two plates of baked pasta", showsPeople: false },
+].map((p) => ({ ...p, path: `/${p.showsPeople ? "photos" : "assets"}/${p.file}` }));
+const LIBRARY = new Map(PHOTO_LIBRARY.map((p) => [p.file, p]));
+const PEOPLE = PHOTO_LIBRARY.filter((p) => p.showsPeople).map((p) => p.file);
+
+// Fixed homepage photos that show guests: the original appears only while approved; otherwise an approved substitute.
+const FIXED_SLOTS = {
+  nextTable: { label: "The Next Table", file: "dsc05431", substitute: "dsc05401" },
+};
+const PUBLIC_ALBUM_LIMIT = 8;
+const ALBUM_MAX = 12;
+
+const eligible = (row, approved) => row.published && (!LIBRARY.get(row.file)?.showsPeople || approved.has(row.file));
+const photoOut = (file, extra = {}) => ({ file, path: LIBRARY.get(file).path, alt: LIBRARY.get(file).alt, ...extra });
+const fixedOut = (approved) => Object.fromEntries(Object.entries(FIXED_SLOTS).map(([slot, s]) => {
+  const use = approved.has(s.file) ? s.file : s.substitute;
+  return [slot, photoOut(use, { substitute: use !== s.file })];
+}));
+
+// Public: the first 8 eligible photos in album order, and what fills each fixed slot. No approval data leaves here.
+async function publicAlbum(sql) {
+  const [rows, perms] = await sql.transaction((tx) => [
+    tx.query("select file, caption, alt, published from album_photos order by position"),
+    tx.query("select file from photo_permissions where approved"),
+  ]);
+  const approved = new Set(perms.map((p) => p.file));
+  const photos = rows.filter((r) => eligible(r, approved)).slice(0, PUBLIC_ALBUM_LIMIT)
+    .map((r) => ({ file: r.file, path: LIBRARY.get(r.file).path, caption: r.caption, alt: r.alt }));
+  const fixed = Object.fromEntries(Object.entries(fixedOut(approved)).map(([k, v]) => [k, { file: v.file, path: v.path, alt: v.alt }]));
+  return { photos, fixed };
+}
+
+const albumState = (meta, rows, perms) => ({
+  version: meta.version,
+  album: rows.map((r) => ({ file: r.file, caption: r.caption, alt: r.alt, published: r.published })),
+  permissions: Object.fromEntries(PEOPLE.map((f) => [f, perms.some((p) => p.file === f && p.approved)])),
+  library: PHOTO_LIBRARY, fixed: FIXED_SLOTS, publicLimit: PUBLIC_ALBUM_LIMIT, max: ALBUM_MAX,
+});
+
+async function adminAlbum(sql) {
+  const [[meta], rows, perms] = await sql.transaction((tx) => [
+    tx.query("select version from album_meta where id"),
+    tx.query("select file, caption, alt, published from album_photos order by position"),
+    tx.query("select file, approved from photo_permissions"),
+  ]);
+  return albumState(meta ?? { version: 0 }, rows, perms);
+}
+
+export function validateAlbum(b) {
+  if (!b || !Array.isArray(b.photos) || !Number.isInteger(b.version)) return { error: "Send { version, photos, permissions }" };
+  if (b.photos.length > ALBUM_MAX) return { error: `The album can hold at most ${ALBUM_MAX} photos` };
+  const seen = new Set(), photos = [];
+  for (const [i, p] of b.photos.entries()) {
+    const lib = LIBRARY.get(p?.file);
+    if (!lib) return { error: `Photo ${i + 1} isn’t in the supplied library` };
+    if (seen.has(p.file)) return { error: `Photo ${i + 1} is already in the album` };
+    seen.add(p.file);
+    const caption = String(p.caption ?? "").trim(), alt = String(p.alt ?? "").trim() || lib.alt;
+    if (caption.length > 80) return { error: `Photo ${i + 1}: the caption can be up to 80 characters` };
+    if (alt.length > 200) return { error: `Photo ${i + 1}: the description can be up to 200 characters` };
+    photos.push({ position: i + 1, file: p.file, caption, alt, published: p.published === true });
+  }
+  const permissions = {};
+  for (const [file, ok] of Object.entries(b.permissions ?? {})) {
+    if (!PEOPLE.includes(file)) return { error: `${file} doesn’t need a permission` };
+    if (typeof ok !== "boolean") return { error: "Permissions must be true or false" };
+    permissions[file] = ok;
+  }
+  return { version: b.version, photos, permissions };
+}
+
+// Replace-all save, serialised on the album_meta row: a save names the version it was edited from, and only applies
+// if that is still current. The saved (or, on a conflict, the current) state is read back in the same transaction.
+async function saveAlbum(sql, body) {
+  const v = validateAlbum(body);
+  if (v.error) return err(400, v.error);
+  const saveId = crypto.randomUUID();
+  const mine = "exists (select 1 from album_meta where id and save_id = $1)";
+  const res = await sql.transaction((tx) => [
+    tx.query("select version from album_meta where id for update"),
+    tx.query("update album_meta set version = version + 1, save_id = $2 where id and version = $1", [v.version, saveId]),
+    tx.query(`delete from album_photos where ${mine}`, [saveId]),
+    tx.query(
+      `insert into album_photos (position, file, caption, alt, published)
+       select position, file, caption, alt, published
+       from jsonb_to_recordset($2::jsonb) as p(position int, file text, caption text, alt text, published boolean) where ${mine}`,
+      [saveId, JSON.stringify(v.photos)]),
+    tx.query(
+      `insert into photo_permissions (file, approved, updated_at)
+       select key, value::boolean, now() from jsonb_each_text($2::jsonb) where ${mine}
+       on conflict (file) do update set approved = excluded.approved, updated_at = now()
+       where photo_permissions.approved is distinct from excluded.approved`,
+      [saveId, JSON.stringify(v.permissions)]),
+    tx.query("select version, save_id = $1 as saved from album_meta where id", [saveId]),
+    tx.query("select file, caption, alt, published from album_photos order by position"),
+    tx.query("select file, approved from photo_permissions"),
+  ]);
+  const [meta] = res[5], state = albumState(meta, res[6], res[7]);
+  if (!meta.saved) {
+    return json({ error: "The album was changed somewhere else since you opened it. Reload the album to see the latest version, then make your changes again.", ...state }, 409);
+  }
+  return json(state);
+}
+
+// /photos/* — image files of photos with people. Served to anyone only while the photo's permission is approved,
+// and to the signed-in host as a private preview. Every variant (JPEG and each WebP width) goes through here.
+const PHOTO_FILE = /^\/photos\/(dsc\d{5})(?:-(?:480|800|1200))?\.(?:webp|jpg)$/;
+async function servePhoto(req, env, url) {
+  const notFound = () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+  const file = url.pathname.match(PHOTO_FILE)?.[1];
+  if (!file || !LIBRARY.get(file)?.showsPeople || !["GET", "HEAD"].includes(req.method)) return notFound();
+  const [perm] = await neon(env.DATABASE_URL).query("select approved from photo_permissions where file = $1", [file]);
+  let cache = "public, max-age=0, must-revalidate"; // revalidated each time, so a revoked permission takes effect at once
+  if (!perm?.approved) {
+    const user = await sessionUser(req, env);
+    if (!user || !isHost(user, env)) return notFound();
+    cache = "private, no-store";
+  }
+  const asset = await env.ASSETS.fetch(new Request(url.toString(), { method: req.method }));
+  if (!asset.ok) return notFound();
+  const out = new Response(asset.body, asset);
+  out.headers.set("cache-control", cache);
+  out.headers.delete("etag");
+  return out;
+}
