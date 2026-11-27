@@ -24,7 +24,9 @@
     "preview:audit": "node scripts/preview-audit.mjs",
     "owner:test": "node scripts/owner-test.mjs",
     "verify:corrections": "node scripts/verify-corrections.mjs",
-    "zoom:check": "node scripts/zoom-check.mjs"
+    "zoom:check": "node scripts/zoom-check.mjs",
+    "preflight": "node scripts/preflight.mjs",
+    "verify:preview": "node scripts/verify-preview.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.168.0"

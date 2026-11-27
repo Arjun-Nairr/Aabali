@@ -21,8 +21,24 @@ Each check starts its own Worker and removes only its own records:
 - `npm run verify` (dinners and access)
 - `verify:holds`, `verify:payments`, `verify:bookings`, `verify:cancel`
 - `verify:email`, `verify:reminder`, `verify:cash`, `verify:feedback`
-- `verify:launch`, `verify:corrections`
+- `verify:launch`, `verify:corrections`, `verify:preview` (security headers and the hold rate limit)
 - `verify:content`: needs `TEST_DATABASE_URL`, or add `-- --use-dev`.
+
+## Deploy (owner approval required)
+
+`wrangler.jsonc` has two named environments; the top level is local development only.
+- **`preview`:** Worker `aabali-preview`, `PUBLIC_PREVIEW=true` (payments off), no scheduled job, its own database.
+- **`production`:** Worker `aabali`, refunds through Ziina (`ZIINA_REFUNDS=true`), scheduled job on. For paid launch.
+
+Both environments rate-limit seat holds per client address: 5 a minute (`HOLD_LIMITER`). `public/_headers` stops any page being framed by another site.
+
+Steps:
+1. Set each secret listed under the environment's `secrets.required`: `npx wrangler secret put <NAME> --env preview`.
+2. Run `npm run preflight -- --env preview`. It checks the environment's safety settings and does a dry-run build. If you're logged in to Cloudflare, it also reports missing secrets.
+3. Run `npm run preview:audit -- --db <VAR>` against the preview database. It must report no development data.
+4. Deploy with `npx wrangler deploy --env preview`.
+
+`npm run verify:preview` checks the headers and the hold rate limit locally.
 
 ## Notes
 - **Payments:** confirmed only by the server reading the payment back from Ziina. The return page, the webhook (`POST /api/ziina/webhook`, signed with `ZIINA_WEBHOOK_SECRET`) and the scheduled job all trigger that read. Payments start only with `ZIINA_TEST=true`; live payments are not enabled.

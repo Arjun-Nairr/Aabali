@@ -1,0 +1,10 @@
+# Security headers for every static page (Cloudflare Workers static assets; also applied by `wrangler dev`).
+# Audit #3: no page may be framed by another site, so the signed-in host dashboard can't be clickjacked (the host
+# session cookie is SameSite=None). API responses come from the Worker and set their own (src/worker.js `json`).
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'
+  Referrer-Policy: same-origin
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  Strict-Transport-Security: max-age=31536000

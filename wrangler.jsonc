@@ -1,5 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
+  // Top level = local development (`npm run dev`, checks); values come from .dev.vars.
+  // Deploys always name an environment: `wrangler deploy --env preview` or `--env production` (owner approval first).
+  // Rate limits, crons, vars and secrets are NOT inherited by named environments, so each one states its own.
   "name": "aabali",
   "main": "src/worker.js",
   "compatibility_date": "2026-11-20",
@@ -8,7 +11,35 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*", "/photos/*"]
   },
-  // Re-checks unresolved Ziina payments (closed tabs, missed webhooks). See scheduled() in src/worker.js.
+  "observability": { "enabled": true },
+  // Audit #5: seat holds per client address (see holdRateLimited in src/worker.js). Generous enough for a guest who
+  // changes the seat count a few times; a script holding every seat is refused within the minute.
+  "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1201", "simple": { "limit": 5, "period": 60 } }],
+  // Re-checks unresolved Ziina payments (closed tabs, missed webhooks) and sends due emails. See scheduled() in src/worker.js.
   "triggers": { "crons": ["*/30 * * * *"] },
-  "dev": { "port": 8787 }
+  "dev": { "port": 8787 },
+
+  "env": {
+    // Owner-approved public preview: payments off on the server and in checkout, no scheduled job (no reminders or
+    // surveys from the preview database), its own Worker name and database. Before deploying:
+    //   wrangler secret put <NAME> --env preview   for each name in secrets.required
+    //   npm run preflight -- --env preview          and   npm run preview:audit -- --db <VAR>
+    "preview": {
+      "name": "aabali-preview",
+      "vars": { "PUBLIC_PREVIEW": "true", "ZIINA_TEST": "false", "ZIINA_REFUNDS": "false" },
+      "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1202", "simple": { "limit": 5, "period": 60 } }],
+      "triggers": { "crons": [] },
+      "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL"] }
+    },
+    // Paid launch (after Ticket 13 and owner approval). Payments stay off until ZIINA_TEST / the live switch is decided
+    // there (audit #4); refunds must go through Ziina (audit #2).
+    "production": {
+      "name": "aabali",
+      "vars": { "ZIINA_REFUNDS": "true" },
+      "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1203", "simple": { "limit": 5, "period": 60 } }],
+      "triggers": { "crons": ["*/30 * * * *"] },
+      "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL",
+        "RESEND_API_KEY", "EMAIL_FROM", "HOST_NOTIFY_EMAIL", "ZIINA_API_KEY", "ZIINA_WEBHOOK_SECRET"] }
+    }
+  }
 }

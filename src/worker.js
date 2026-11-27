@@ -1,8 +1,10 @@
 // A’abali Worker: serves /api/*; everything else is a static file from public/.
 import { neon } from "@neondatabase/serverless";
 
+// API responses: never cached, never framed, never sniffed (static pages get the same from public/_headers).
+const SECURITY_HEADERS = { "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "same-origin" };
 const json = (data, status = 200) =>
-  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...SECURITY_HEADERS } });
 const err = (status, message) => json({ error: message }, status);
 
 // Columns safe to show anyone. Arrival details stay private until booking (spec).
@@ -200,7 +202,11 @@ async function updateDinner(sql, id, v, status) {
 // it in the x-hold-token header. Only its SHA-256 hash is stored.
 
 async function holds(req, path, sql, env, url) {
-  if (path === "/api/holds" && req.method === "POST") return createHold(req, sql);
+  if (path === "/api/holds" && req.method === "POST") {
+    const limited = await holdRateLimited(req, env);
+    if (limited) return limited;
+    return createHold(req, sql);
+  }
 
   const p = path.match(/^\/api\/holds\/([0-9a-f-]{36})\/(pay|payment)$/);
   if (p && UUID.test(p[1])) {
@@ -268,6 +274,21 @@ async function holds(req, path, sql, env, url) {
   }
 
   return err(404, "Not found");
+}
+
+// Audit #5: anonymous holds are rate-limited per client address (HOLD_LIMITER, wrangler.jsonc: a few per minute), so a
+// script can't keep a dinner looking sold out. The address is Cloudflare's CF-Connecting-IP, set at the edge (a client
+// can't override it there). Loopback means `wrangler dev` on this machine (local checks and the owner test), so it is
+// not limited; checks exercise the limit with a documentation address in that header.
+// ponytail: per-address only; a per-client cap on live held seats needs a bookings column (Neon migration on hold).
+const LOOPBACK = new Set(["127.0.0.1", "::1"]);
+async function holdRateLimited(req, env) {
+  const ip = req.headers.get("cf-connecting-ip");
+  if (!env.HOLD_LIMITER || !ip || LOOPBACK.has(ip)) return null;
+  const { success } = await env.HOLD_LIMITER.limit({ key: `holds:${ip}` });
+  if (success) return null;
+  return new Response(JSON.stringify({ error: "Too many seat holds from this connection. Please wait a minute and try again." }),
+    { status: 429, headers: { "content-type": "application/json", "cache-control": "no-store", "retry-after": "60", ...SECURITY_HEADERS } });
 }
 
 async function createHold(req, sql) {
