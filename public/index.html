@@ -18,54 +18,47 @@
 <body class="home">
   <header class="site-header">
     <a href="./" class="brand"><img src="assets/logo-lockup-white.png" alt="A’abali Supper Club" width="613" height="382"></a>
+    <!-- Phones get the same short path to Menu, Dates and FAQs as laptops. -->
     <nav class="site-nav" aria-label="Sections">
       <a href="#evening" data-f="evening-link" hidden>The evening</a>
       <a href="#menu">Menu</a>
       <a href="#dates">Dates</a>
+      <a href="#questions">FAQs</a>
     </nav>
     <a href="#next-table" class="header-link">Book a seat</a>
   </header>
 
   <main>
-    <!-- 1 · Opening scene. On scroll the photo closes into an arch (the room's own arch) and the cream page rises. -->
+    <!-- 1 · Opening scene: one still photo, a short invitation and one action. -->
     <section class="hero" aria-labelledby="hero-heading">
-      <div class="hero-stage">
-        <picture class="hero-photo">
-          <source media="(min-width: 768px)" type="image/webp" srcset="assets/dsc05399-1024.webp 1024w, assets/dsc05399-1440.webp 1440w, assets/dsc05399-2048.webp 2048w" sizes="max(100vw, 150vh)">
-          <source type="image/webp" srcset="assets/dsc05400-480.webp 480w, assets/dsc05400-720.webp 720w, assets/dsc05400-1080.webp 1080w" sizes="max(100vw, 67vh)">
-          <source media="(min-width: 768px)" srcset="assets/dsc05399.jpg">
-          <img src="assets/dsc05400.jpg" alt="A long candlelit table set for dinner, seen through an arch under strings of lights" fetchpriority="high" elementtiming="hero-photo">
-        </picture>
-        <div class="hero-copy">
-          <h1 id="hero-heading"><span>One long</span> <span><em>table.</em></span></h1>
-          <p class="hero-sub">A supper club in Dubai, hosted around one shared table.</p>
-          <a href="#next-table" class="btn btn-light">See the next dinner</a>
-        </div>
-        <a class="next-chip" href="#next-table" data-f="chip" hidden></a>
-        <p class="hero-flank" aria-hidden="true"><span>Supper club</span><span>Dubai</span></p>
+      <picture class="hero-photo">
+        <source media="(min-width: 768px)" type="image/webp" srcset="assets/dsc05399-1024.webp 1024w, assets/dsc05399-1440.webp 1440w, assets/dsc05399-2048.webp 2048w" sizes="max(100vw, 150vh)">
+        <source type="image/webp" srcset="assets/dsc05400-480.webp 480w, assets/dsc05400-720.webp 720w, assets/dsc05400-1080.webp 1080w" sizes="max(100vw, 67vh)">
+        <source media="(min-width: 768px)" srcset="assets/dsc05399.jpg">
+        <img src="assets/dsc05400.jpg" alt="A long candlelit table set for dinner, seen through an arch under strings of lights" fetchpriority="high" elementtiming="hero-photo">
+      </picture>
+      <div class="hero-copy">
+        <h1 id="hero-heading"><span>One long</span> <span><em>table.</em></span></h1>
+        <p class="hero-sub">A supper club in Dubai, hosted around one shared table.</p>
+        <a href="#next-table" class="btn btn-light">See the next dinner</a>
       </div>
     </section>
 
-    <!-- 2 · The Next Table: quiet, typographic -->
+    <!-- 2 · The Next Table (system wireframe): the dinner on the left; seats, price and the one filled button on the right. -->
     <section id="next-table" class="nt" aria-labelledby="nt-heading">
       <div class="nt-grid">
         <div class="nt-when">
           <p class="eyebrow">The Next Table</p>
-          <h2 id="nt-heading" class="nt-date">
-            <span class="nt-day" data-f="day"></span>
-            <span class="nt-month" data-f="month">Loading the next dinner…</span>
-          </h2>
+          <h2 id="nt-heading" class="nt-date" data-f="date">Loading the next dinner…</h2>
+          <p class="nt-meta" data-f="meta" hidden></p>
           <p class="nt-status" data-f="status" hidden></p>
         </div>
         <div class="nt-book" hidden>
-          <dl class="facts">
-            <div><dt>Time</dt><dd data-f="time"></dd></div>
-            <div><dt>Where</dt><dd data-f="venue"></dd></div>
-            <div><dt>Price</dt><dd data-f="price"></dd></div>
-            <div><dt>Seats</dt><dd data-f="left"></dd></div>
-          </dl>
-          <a class="btn btn-accent btn-block" data-f="reserve">Reserve seats</a>
-          <p class="sample-note">Development data. Dinner details are not yet confirmed.</p>
+          <p class="nt-left" data-f="left"></p>
+          <div class="nt-meter" aria-hidden="true"><span data-f="meter"></span></div>
+          <p class="nt-price"><span data-f="price"></span> <span class="nt-per">per seat, paid at booking</span></p>
+          <a class="btn btn-accent btn-block" data-f="reserve" data-checkout>Reserve seats</a>
+          <p class="sample-note" data-f="preview-note" hidden>Preview: payments are off, so checkout can be explored but not completed. Dinner details are development data.</p>
         </div>
       </div>
       <figure class="nt-photo">
@@ -122,6 +115,7 @@
       <div class="menu-copy">
         <p class="eyebrow" data-f="menu-label">The menu</p>
         <h2 id="menu-heading" data-f="menu-heading">The menu</h2>
+        <p class="menu-for" data-f="menu-for" hidden></p>
         <ol class="menu-list" data-f="menu"></ol>
         <p class="menu-empty" data-f="menu-empty" hidden>The menu for this dinner will be shared soon.</p>
         <p class="fine">One fixed menu for the whole table. Tell us about allergies and dietary needs for each guest when you book.</p>

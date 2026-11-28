@@ -1,50 +1,44 @@
-// Homepage: the opening-screen link, The Next Table, the setting's venue, the menu and the upcoming list all come
-// from /api/dinners (Neon). The Next Table leads with the next dinner that still has seats.
+// Homepage: The Next Table, the setting's venue, the menu and the upcoming list all come from /api/dinners (Neon).
+// The Next Table leads with the next dinner that still has seats.
 const f = (k) => document.querySelector(`[data-f="${k}"]`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const reserveUrl = (d) => `checkout.html?dinner=${d.id}`;
 const seatsText = (n) => `${n} ${n === 1 ? "seat" : "seats"}`;
-const dayParts = (iso) => {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "long", day: "numeric", month: "long" })
-    .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
-  return { day: p.day, rest: `${p.weekday} ${p.month}` };
-};
+let previewCheckout = false; // payments off: actions that open checkout say "Preview checkout"
+const reserveLabel = () => (previewCheckout ? "Preview checkout" : "Reserve seats");
 
 f("policy").textContent = SITE.cancellationPolicy;
 f("seat-cap").textContent = `Up to ${SITE.seatCap} seats in one booking, with a name and dietary details for each guest. You don’t have to attend to book for others.`;
 
+// The date with its year, Dubai time, the public venue, price and availability, grouped beside the booking action.
 function nextTable(d) {
-  const { day, rest } = dayParts(d.startsAt);
-  f("day").textContent = day;
-  f("month").textContent = rest;
-  document.querySelector("#nt-heading").setAttribute("aria-label", d.date); // read as one date, not "12 Saturday December"
-  f("time").textContent = `${d.time}, one sitting`;
-  f("venue").textContent = d.venue;
-  f("price").textContent = `${aed(d.priceFils)} per seat, paid at booking`;
-  f("left").textContent = `${d.seatsLeft} of ${d.capacity} left`;
+  f("date").textContent = d.date;
+  f("meta").textContent = `${d.time} Dubai time · one sitting · ${d.venue}`;
+  f("meta").hidden = false;
+  f("left").textContent = `${d.seatsLeft} of ${d.capacity} seats left`;
+  f("meter").style.width = `${Math.round((1 - d.seatsLeft / d.capacity) * 100)}%`;
+  f("price").textContent = aed(d.priceFils);
   f("reserve").href = reserveUrl(d);
   document.querySelector(".nt-book").hidden = false;
-  const chip = f("chip");
-  chip.innerHTML = `<span>Next table</span> <strong>${esc(d.date)}</strong> <span>${seatsText(d.seatsLeft)} left</span> <span aria-hidden="true">→</span>`;
-  chip.href = "#next-table";
-  chip.hidden = false;
 }
 
-// Nothing bookable: say why in The Next Table and on the opening screen, without a reserve button.
+// Nothing bookable: say why in The Next Table, without a reserve button.
 function noTable(message, detail) {
-  f("day").textContent = "";
-  f("month").textContent = message;
+  f("date").textContent = message;
   f("status").textContent = detail;
   f("status").hidden = !detail;
-  const chip = f("chip");
-  chip.innerHTML = `<span>${esc(message)}</span>`;
-  chip.href = "#dates";
-  chip.hidden = false;
 }
 
+// A confirmed menu is headed by its dinner's date. Unconfirmed dishes (whatever their source) are a sample. No dishes
+// yet: say when the menu comes.
 function menu(d) {
-  f("menu-label").textContent = d.menuConfirmed ? "The menu" : "Sample menu";
-  f("menu-heading").textContent = d.date;
+  const has = d.menu.length > 0, confirmed = d.menuConfirmed && has;
+  f("menu-label").textContent = "The menu";
+  f("menu-heading").textContent = confirmed ? d.date : has ? "Sample menu" : "Coming soon";
+  f("menu-for").textContent = confirmed ? `${d.time} Dubai time · ${d.venue}`
+    : `A sample of the dishes. The menu for ${d.date} is confirmed closer to the dinner.`;
+  f("menu-for").hidden = !has;
+  f("menu-empty").textContent = `The menu for ${d.date} hasn’t been shared yet. It appears here once it’s ready.`;
   f("menu").innerHTML = d.menu.map((m, i) => `<li>
       <span class="course"><span class="course-no">${String(i + 1).padStart(2, "0")}</span>${esc(m.course)}</span>
       <strong>${esc(m.name)}</strong>
@@ -55,10 +49,10 @@ function menu(d) {
 
 function dates(list) {
   f("dates").innerHTML = list.map((d) => `<li class="date-row${d.seatsLeft ? "" : " is-sold"}">
-      <div><strong>${d.date}</strong><span>${d.time} · ${esc(d.venue)}</span></div>
+      <div><strong>${d.date}</strong><span>${d.time} Dubai time · ${esc(d.venue)}</span></div>
       <div class="date-row-meta">
         <span>${d.seatsLeft ? `${aed(d.priceFils)} · ${seatsText(d.seatsLeft)} left` : "Sold out"}</span>
-        ${d.seatsLeft ? `<a class="btn btn-ghost" href="${reserveUrl(d)}" aria-label="Reserve seats for ${d.date}">Reserve</a>` : ""}
+        ${d.seatsLeft ? `<a class="btn btn-ghost" href="${reserveUrl(d)}" data-checkout data-short aria-label="${reserveLabel()} for ${d.date}">${previewCheckout ? "Preview" : "Reserve"}</a>` : ""}
       </div>
     </li>`).join("");
   f("dates-empty").hidden = list.length > 0;
@@ -66,10 +60,21 @@ function dates(list) {
 
 function noMenu(text) {
   f("menu-label").textContent = "The menu";
-  f("menu-heading").textContent = "The menu";
+  f("menu-heading").textContent = "Coming soon";
   f("menu-empty").textContent = text;
   f("menu-empty").hidden = false;
 }
+
+// Leaving for checkout from Dates (or The Next Table) records that section in the address, so the browser's Back
+// returns to it once the list has loaded again.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-checkout]"), section = a?.closest("section[id]");
+  if (section) history.replaceState(null, "", `#${section.id}`);
+});
+// The list loads after the page, so the browser's own scroll restoration can't land on it; take over for these two.
+const returning = ["#dates", "#next-table"].includes(location.hash);
+if (returning) history.scrollRestoration = "manual";
+const returnTo = () => { if (returning) document.querySelector(location.hash).scrollIntoView({ behavior: "instant" }); };
 
 // "The evening": the host's album, as published (the API already leaves out photos awaiting guest/team permission).
 const FRAME_CROP = { dsc05402: "50% 45%", dsc05394: "50% 55%", dsc05418: "50% 62%", dsc05437: "50% 60%" };
@@ -99,8 +104,11 @@ fetch("/api/album")
   })
   .catch((e) => console.error(e)); // the rest of the page doesn't depend on the album
 
-loadDinners()
-  .then((list) => {
+Promise.all([loadDinners(), loadConfig()])
+  .then(([list, config]) => {
+    previewCheckout = config.payments !== true;
+    f("reserve").textContent = reserveLabel();
+    f("preview-note").hidden = !previewCheckout;
     dates(list);
     const next = list.find((d) => d.seatsLeft > 0);
     if (next) nextTable(next);
@@ -111,6 +119,7 @@ loadDinners()
       f("setting-venue").textContent = shown.venue;
       menu(shown);
     } else noMenu("The menu is shared when the next dinner is announced.");
+    returnTo();
   })
   .catch((e) => {
     console.error(e);
@@ -119,10 +128,3 @@ loadDinners()
     f("dates-empty").textContent = "Dinner dates are unavailable right now. Please try again shortly.";
     noMenu("The menu is shared when the next dinner is announced.");
   });
-
-// Keyboard focus inside the opening scene (hero links, next-table link) returns the page to the top, where the scene
-// is fully visible, so a focused link is never invisible mid-transition. Only matters when the transition is active.
-const motion = matchMedia("(prefers-reduced-motion: no-preference)").matches && CSS.supports("animation-timeline: view()");
-if (motion) {
-  document.querySelector(".hero").addEventListener("focusin", () => { if (scrollY > 0) scrollTo({ top: 0, behavior: "instant" }); });
-}

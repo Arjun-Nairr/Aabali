@@ -41,6 +41,15 @@
 
       <!-- Total and the one action: in the card on desktop, fixed to the bottom of the screen on phones -->
       <div class="co-bar">
+        <div class="co-qty" id="qty-box">
+          <span class="co-qty-k" id="qty-k">Seats</span>
+          <div class="stepper" role="group" aria-labelledby="qty-k">
+            <button type="button" id="minus" aria-label="Remove a seat">−</button>
+            <output id="qty" aria-live="polite">1</output>
+            <button type="button" id="plus" aria-label="Add a seat">+</button>
+          </div>
+          <p class="co-qty-note" id="qty-note"></p>
+        </div>
         <div class="co-sum">
           <strong id="sum-total"></strong>
           <span id="sum-line"></span>
@@ -54,28 +63,21 @@
 
     <div class="co-main">
       <p id="notice" class="notice" role="alert" tabindex="-1" hidden></p>
-      <p class="notice" data-pay-off hidden>Booking opens soon. Payment is switched off on this preview, so a booking can’t be completed yet. You can look through the steps; any seats you hold are released after 15 minutes.</p>
+      <p class="notice" data-pay-off hidden>Preview checkout: payments are off, so you can try the steps but can’t complete a booking. Any seats you hold are released after 15 minutes.</p>
 
       <!-- Step 1 · Seats -->
       <section class="panel" data-panel="0">
-        <p class="eyebrow">Reserve seats</p>
+        <a class="back-link" href="/#dates">Back to dinner dates</a>
+        <p class="eyebrow" id="co-eyebrow">Reserve seats</p>
         <h1 tabindex="-1">Pick your <em>evening.</em></h1>
         <p class="lede" id="venue-line"></p>
         <fieldset class="group">
           <legend class="label">Choose a date</legend>
           <div id="dates" class="dates"></div>
         </fieldset>
-        <fieldset class="group">
-          <legend class="label">How many seats</legend>
-          <div class="stepper-row">
-            <div class="stepper">
-              <button type="button" id="minus" aria-label="Remove a seat">−</button>
-              <output id="qty" aria-live="polite">2</output>
-              <button type="button" id="plus" aria-label="Add a seat">+</button>
-            </div>
-            <p class="fine" id="qty-note"></p>
-          </div>
-        </fieldset>
+        <!-- The party doesn't fit the chosen dinner: the guest decides (fewer seats, or another date). -->
+        <div class="fit" id="fit" role="status" hidden></div>
+        <p class="co-deadline" id="seat-deadline" hidden></p>
         <p class="hold-note group">Continue holds your seats for <strong>15 minutes</strong> while you add the guests. If payment isn’t completed in time, they go back on sale.</p>
       </section>
 

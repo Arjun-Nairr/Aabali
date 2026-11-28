@@ -3,7 +3,6 @@
 // Ticket 12: whether Pay is offered comes from the server (/api/config): off on the public preview and whenever Ziina
 // test mode is off. Off until the answer arrives; the server refuses a payment either way.
 let PAYMENT_CONNECTED = false;
-const CONFIG = fetch("/api/config").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
 const S = SITE;
 let dinners = [];
 const $ = (s) => document.querySelector(s);
@@ -18,7 +17,7 @@ const wanted = new URLSearchParams(location.search).get("dinner");
 const state = {
   step: 0,
   dinner: null, // set once dinners load
-  qty: 2,
+  qty: 1, // the party size the guest asked for; kept when they switch dinners
   guests: [], // kept across quantity changes and hold expiry so typed details aren't lost
   hold: null, // { id, token, dinnerId, seats, unitPriceFils, endsAt, dinner } — dinner is a snapshot taken when the hold succeeded
   list: "loading", // dinner list: "loading" | "ready" | "error"
@@ -33,14 +32,16 @@ const holdLive = () => state.hold && !state.expired && Date.now() < state.hold.e
 const ownSeats = (d) => (d && holdLive() && state.hold.dinnerId === d.id ? state.hold.seats : 0);
 const available = (d) => (d ? d.seatsLeft + ownSeats(d) : 0);
 const maxQty = () => Math.min(S.seatCap, available(state.dinner));
+// The party fits the chosen dinner. If it doesn't, nothing is reduced for the guest: they choose fewer seats or
+// another date.
+const fits = () => !!state.dinner && state.qty <= maxQty();
 const unitPrice = () => (!state.dinner ? 0 : holdLive() && state.hold.dinnerId === state.dinner.id ? state.hold.unitPriceFils : state.dinner.priceFils);
-// Cancellation for a refund closes seven days before dinner (server rule CANCEL_DAYS in src/worker.js).
-const cancelBy = (iso) => new Date(new Date(iso).getTime() - 7 * 864e5);
+// Cancellation for a refund closes seven days before dinner (cancelBy in data.js; CANCEL_DAYS in src/worker.js).
 const deadlineText = (iso, short = false) => {
   const by = cancelBy(iso);
   if (by <= Date.now()) return "Cancellation for a refund has closed: this dinner is less than seven days away.";
-  const day = short ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "short", day: "numeric", month: "short" }).format(by) : dubai.date(by);
-  return `Cancel for a refund until ${day}, ${dubai.time(by)}.`;
+  const day = short ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "short", day: "numeric", month: "short" }).format(by) : dubai.dateYear(by);
+  return `Cancel for a refund until ${day}, ${dubai.time(by)} Dubai time.`;
 };
 const WORDS = ["", "One seat", "Two seats", "Three seats", "Four seats", "Five seats", "Six seats"];
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -70,6 +71,13 @@ function notice(text, action) {
   if (text) el.focus({ preventScroll: true });
 }
 
+function dateDetail(d) {
+  const own = ownSeats(d), n = available(d);
+  return `${d.time} · ${own ? `${own} held for you · ${d.seatsLeft} more left` : !n ? "Sold out"
+    : n < state.qty ? `only ${n} ${n === 1 ? "seat" : "seats"} left, fewer than your ${state.qty}` : `${d.seatsLeft} of ${d.capacity} seats left`}`;
+}
+const updateDateDetails = () => dinners.forEach((d) => { const el = document.querySelector(`[data-avail="${d.id}"]`); if (el) el.textContent = dateDetail(d); });
+
 // A failed list request gets its own retryable state; Continue stays disabled until a list has loaded.
 function renderDates() {
   if (state.list === "error") {
@@ -80,11 +88,10 @@ function renderDates() {
   }
   $("#dates").innerHTML = dinners
     .map((d) => {
-      const own = ownSeats(d), sold = !available(d);
-      const detail = own ? `${own} held for you · ${d.seatsLeft} more left` : sold ? "Sold out" : `${d.seatsLeft} of ${d.capacity} seats left`;
+      const sold = !available(d);
       return `<label class="date${sold ? " sold" : ""}">
         <input type="radio" name="dinner" value="${d.id}" ${d === state.dinner ? "checked" : ""} ${sold ? "disabled" : ""}>
-        <span><strong>${d.date}</strong><small>${d.time} · ${detail}</small></span>
+        <span><strong>${d.date}</strong><small data-avail="${d.id}">${dateDetail(d)}</small></span>
         <span class="date-price">${sold ? "" : aed(d.priceFils)}</span>
       </label>`;
     })
@@ -93,12 +100,19 @@ function renderDates() {
 $("#dates").addEventListener("change", (e) => {
   if (state.busy) return; // inputs are disabled while a hold is pending; belt and braces
   state.dinner = dinners.find((d) => d.id === e.target.value);
-  state.qty = Math.max(1, Math.min(state.qty, maxQty()));
-  render();
+  render(); // the party size stays as asked; render says if it doesn't fit
+  if (!$("#fit").hidden) $("#fit").scrollIntoView({ block: "nearest" });
 });
 
 $("#minus").onclick = () => { if (!state.busy) { state.qty = Math.max(1, state.qty - 1); render(); } };
-$("#plus").onclick = () => { if (!state.busy) { state.qty = Math.min(maxQty(), state.qty + 1); render(); } };
+$("#plus").onclick = () => { if (!state.busy && state.qty < maxQty()) { state.qty++; render(); } };
+// The party doesn't fit: take the seats that are left on this date.
+$("#fit").addEventListener("click", (e) => {
+  if (!e.target.matches("[data-fit]") || state.busy) return;
+  state.qty = maxQty();
+  render();
+  $("#next").focus();
+});
 
 // Fresh availability for Seats (after a refusal, when going back to Seats, or a retry). The current selection survives
 // only if that dinner is still listed and bookable; otherwise nothing is selected and the guest chooses again —
@@ -107,7 +121,6 @@ async function refreshDinners() {
   try { dinners = await loadDinners(); state.list = "ready"; } catch (e) { console.error(e); state.list = "error"; }
   if (state.list === "ready") {
     state.dinner = dinners.find((d) => d.id === state.dinner?.id && available(d)) ?? null;
-    if (state.dinner) state.qty = Math.max(1, Math.min(state.qty, maxQty()));
   }
   renderDates();
   return state.list === "ready";
@@ -207,14 +220,14 @@ function renderDinner(d, seats) {
   if (!d) { $("#d-terms").textContent = ""; $("#bar-terms").hidden = true; return; }
   const when = new Date(d.startsAt);
   $("#d-day").textContent = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric" }).format(when);
-  $("#d-date").textContent = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "long", day: "numeric", month: "long" }).format(when);
+  $("#d-date").textContent = dubai.dateYear(d.startsAt);
   $("#d-time").textContent = `${d.time}, Dubai`;
   $("#d-venue").textContent = d.venue;
   const seatText = `${seats} ${seats === 1 ? "seat" : "seats"}`;
   $("#d-seats").textContent = seatText;
   $("#d-short").textContent = `${d.time} · ${d.venue} · ${seatText}`;
   document.querySelector(".co-change").hidden = state.step === 0;
-  $("#d-terms").textContent = deadlineText(d.startsAt);
+  $("#d-terms").textContent = state.step === 0 ? "" : deadlineText(d.startsAt);
   $("#bar-terms").hidden = state.step !== 2;
   $("#bar-terms").innerHTML = `${esc(deadlineText(d.startsAt, true))} <a href="#terms">Terms</a>`;
 }
@@ -232,6 +245,17 @@ function render() {
       : state.list === "error" ? "Dinner dates couldn’t be loaded."
       : d ? `One shared table at ${d.venue}. Seats are paid in full when you book.` : "Choose an open date to see seats and the price.";
     $("#qty").textContent = state.qty;
+    updateDateDetails();
+    const short = d && avail && state.qty > maxQty();
+    $("#fit").hidden = !short;
+    if (short) {
+      const n = maxQty();
+      $("#fit").innerHTML = `<p><strong>${esc(d.date)} has ${n} ${n === 1 ? "seat" : "seats"} left</strong>${n < avail ? " for one booking" : ""}, fewer than the ${state.qty} you asked for.</p>
+        <button type="button" class="btn btn-ghost" data-fit>Book ${n} ${n === 1 ? "seat" : "seats"} instead</button>
+        <span class="fine">or choose another date above.</span>`;
+    }
+    $("#seat-deadline").hidden = !d;
+    if (d) $("#seat-deadline").textContent = deadlineText(d.startsAt);
     // While a hold request is pending, the date and seat count are frozen so what's shown can't drift from what
     // the server is holding.
     document.querySelectorAll("#dates input").forEach((i) => (i.disabled = state.busy || i.closest(".date").classList.contains("sold")));
@@ -242,11 +266,12 @@ function render() {
       : !avail
       ? "This dinner is sold out."
       : own
-        ? `You hold ${own} ${own === 1 ? "seat" : "seats"} on this date. ${d.seatsLeft ? `${d.seatsLeft} more available.` : "No more are available."}`
+        ? `You hold ${own} here · ${d.seatsLeft} more left`
         : state.qty >= maxQty()
-          ? `That’s the most for one booking${maxQty() < S.seatCap ? ` (${d.seatsLeft} left)` : ""}.`
-          : `Up to ${S.seatCap} seats in one booking. ${d.seatsLeft} left on this date.`;
+          ? maxQty() < S.seatCap ? `${maxQty()} left on this date` : `Up to ${S.seatCap} per booking`
+          : `${d.seatsLeft} left · up to ${S.seatCap} per booking`;
   }
+  $("#qty-box").hidden = state.step !== 0;
   // While any request is pending: Guests is read-only and no step link works, so nothing can change under it.
   document.querySelectorAll('[data-panel="1"] input, [data-panel="1"] select, [data-go]').forEach((el) => (el.disabled = state.busy));
   renderDinner(d, seats);
@@ -256,7 +281,7 @@ function render() {
     ? "Hold seats again"
     : ["Continue", "Review and pay", PAYMENT_CONNECTED ? `Pay ${aed(total)}` : "Payment is switched off"][state.step];
   $("#next").disabled = state.busy
-    || (state.step === 0 && !state.expired && (state.list !== "ready" || !avail)) // list loaded and a bookable date chosen
+    || (state.step === 0 && !state.expired && (state.list !== "ready" || !avail || !fits())) // a bookable date that fits the party
     || (state.step === 2 && !PAYMENT_CONNECTED && !state.expired);
   tick();
 }
@@ -410,7 +435,8 @@ setInterval(tick, 1000);
 
 async function init() {
   render(); // Continue stays disabled while the list loads
-  PAYMENT_CONNECTED = (await CONFIG).payments === true;
+  PAYMENT_CONNECTED = (await loadConfig()).payments === true;
+  if (!PAYMENT_CONNECTED) $("#co-eyebrow").textContent = "Preview checkout";
   for (const el of document.querySelectorAll("[data-pay-on]")) el.hidden = !PAYMENT_CONNECTED;
   for (const el of document.querySelectorAll("[data-pay-off]")) el.hidden = PAYMENT_CONNECTED;
   try { dinners = await loadDinners(); state.list = "ready"; } catch (e) {
@@ -431,7 +457,6 @@ async function init() {
     $("#co").innerHTML = `<div class="co-main"><h1>${msg}</h1><p class="lede">New dates are announced on the homepage. <a href="./">Back to the homepage</a></p></div>`;
     return;
   }
-  if (state.dinner) state.qty = Math.min(state.qty, maxQty());
   renderDates(); // once: re-rendering on every change would destroy the focused radio
   render();
   // The Reserve link named a dinner that can't be booked any more (sold out since, unpublished or past):
@@ -456,7 +481,7 @@ async function restoreHold() {
   const listed = h && dinners.find((d) => d.id === h.dinnerId);
   if (!listed || h.status !== "held" || !h.secondsLeft || (wanted && wanted !== h.dinnerId)) return false;
   state.hold = { id: h.id, token: saved.token, dinnerId: h.dinnerId, seats: h.seats, unitPriceFils: h.unitPriceFils,
-    endsAt: Date.now() + h.secondsLeft * 1000, dinner: { id: h.dinnerId, date: dubai.date(h.startsAt), time: dubai.time(h.startsAt), venue: h.venue, startsAt: h.startsAt } };
+    endsAt: Date.now() + h.secondsLeft * 1000, dinner: { id: h.dinnerId, date: dubai.dateYear(h.startsAt), time: dubai.time(h.startsAt), venue: h.venue, startsAt: h.startsAt } };
   state.dinner = listed;
   state.qty = h.seats;
   const guests = h.guests.map((g, i) => ({ name: g.name, allergies: g.allergies ?? [], diet: g.diet, notes: g.notes ?? "",

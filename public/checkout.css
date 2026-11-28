@@ -46,9 +46,14 @@
 .co-flow .date:has(input:checked) { background: var(--card); }
 .co-flow .date:last-child { border-bottom: 1px solid var(--line); }
 .co-flow .stepper { border-color: var(--ink); border-radius: 99px; background: var(--card); }
-.co-flow .stepper button { width: 52px; height: 52px; border-radius: 99px; font-weight: 400; font-size: 26px; }
-.co-flow .stepper output { min-width: 40px; font-size: 22px; font-weight: 800; }
-.co-flow .stepper-row { flex-wrap: wrap; }
+.co-flow .stepper button { width: 44px; height: 44px; border-radius: 99px; font-weight: 400; font-size: 24px; }
+.co-flow .stepper output { min-width: 32px; font-size: 20px; font-weight: 800; }
+.back-link { display: inline-block; margin: 0 0 18px; color: var(--ink); font-weight: 700; font-size: 15px; text-underline-offset: 3px; }
+.back-link::before { content: "←"; margin-right: 8px; }
+.fit { margin: 16px 0 0; padding: 14px 16px; border-left: 3px solid var(--accent); background: var(--card); scroll-margin-bottom: 270px; }
+.fit p { margin: 0 0 10px; }
+.fit .btn { min-height: 44px; padding: 0 18px; margin-right: 10px; }
+.co-deadline { margin: 16px 0 0; font-weight: 700; }
 .co-flow .hold-note { padding: 14px 16px; border: 0; background: var(--card); border-radius: 4px; font-size: 15px; color: var(--muted); }
 .co-flow .hold-note strong { color: var(--ink); }
 
@@ -118,6 +123,18 @@
 .co-flow .hold { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 700; font-size: 13px; }
 .co-flow .hold::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .co-flow .co-bar .btn { width: auto; max-width: none; margin: 0; padding: 0 24px; }
+.co-qty { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.co-qty-k { font-weight: 800; font-size: 15px; }
+.co-qty-note { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
+.co-bar:has(.co-qty:not([hidden])) { grid-template-columns: auto 1fr; }
+.co-bar:has(.co-qty:not([hidden])) .co-sum { text-align: right; }
+.co-bar:has(.co-qty:not([hidden])) .btn { grid-column: 1 / -1; width: 100%; }
+.co-bar:has(.co-qty:not([hidden])) .co-sum strong { font-size: 20px; }
+.co-flow .co-sum strong, #sum-line { white-space: nowrap; }
+@media (max-width: 359px) {
+  .co-qty-k { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .co-flow .stepper button { width: 40px; height: 40px; }
+}
 .co-bar-terms { grid-column: 1 / -1; margin: 0; font-size: 13px; color: var(--muted); }
 .co-bar-terms a { color: var(--ink); font-weight: 700; }
 
@@ -143,6 +160,11 @@
   .co-terms-mini:empty { display: none; }
   .co-terms-mini b { color: var(--ink); }
   .co-flow .co-bar { position: static; display: block; padding: 18px 24px 20px; border: 0; background: none; }
+  .fit { scroll-margin-bottom: 24px; }
+  .co-qty { justify-content: space-between; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .co-qty-note { text-align: right; }
+  .co-bar:has(.co-qty:not([hidden])) .co-sum { text-align: left; }
+  .co-bar:has(.co-qty:not([hidden])) .co-sum strong { font-size: 30px; }
   .co-flow .co-sum { grid-template-columns: 1fr auto; align-items: baseline; }
   .co-flow .co-sum strong { grid-column: 2; grid-row: 1; font-size: 30px; }
   #sum-line { grid-column: 1; grid-row: 1; font-size: 15px; }
