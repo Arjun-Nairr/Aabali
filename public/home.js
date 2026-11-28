@@ -4,8 +4,6 @@ const f = (k) => document.querySelector(`[data-f="${k}"]`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const reserveUrl = (d) => `checkout.html?dinner=${d.id}`;
 const seatsText = (n) => `${n} ${n === 1 ? "seat" : "seats"}`;
-let previewCheckout = false; // payments off: actions that open checkout say "Preview checkout"
-const reserveLabel = () => (previewCheckout ? "Preview checkout" : "Reserve seats");
 
 f("policy").textContent = SITE.cancellationPolicy;
 f("seat-cap").textContent = `Up to ${SITE.seatCap} seats in one booking, with a name and dietary details for each guest. You don’t have to attend to book for others.`;
@@ -52,7 +50,7 @@ function dates(list) {
       <div><strong>${d.date}</strong><span>${d.time} Dubai time · ${esc(d.venue)}</span></div>
       <div class="date-row-meta">
         <span>${d.seatsLeft ? `${aed(d.priceFils)} · ${seatsText(d.seatsLeft)} left` : "Sold out"}</span>
-        ${d.seatsLeft ? `<a class="btn btn-ghost" href="${reserveUrl(d)}" data-checkout data-short aria-label="${reserveLabel()} for ${d.date}">${previewCheckout ? "Preview" : "Reserve"}</a>` : ""}
+        ${d.seatsLeft ? `<a class="btn btn-ghost" href="${reserveUrl(d)}" data-checkout data-short aria-label="Reserve seats for ${d.date}">Reserve</a>` : ""}
       </div>
     </li>`).join("");
   f("dates-empty").hidden = list.length > 0;
@@ -90,7 +88,7 @@ fetch("/api/album")
       Object.assign(img, { alt: p.alt, srcset: srcset(p.path), src: `${p.path}.jpg` });
       img.hidden = false;
     }
-    if (!photos.length) return; // "The evening" and its nav link stay hidden
+    if (!photos.length) return; // "The evening" stays hidden
     const ol = f("frames");
     ol.style.setProperty("--n", photos.length);
     ol.innerHTML = photos.map((p, i) => `<li class="frame" style="--i: ${i}">
@@ -100,15 +98,11 @@ fetch("/api/album")
         ${p.caption ? `<p><span class="frame-no">${String(i + 1).padStart(2, "0")}</span> ${esc(p.caption)}</p>` : ""}
       </li>`).join("");
     f("evening").hidden = false;
-    f("evening-link").hidden = false;
   })
   .catch((e) => console.error(e)); // the rest of the page doesn't depend on the album
 
-Promise.all([loadDinners(), loadConfig()])
-  .then(([list, config]) => {
-    previewCheckout = config.payments !== true;
-    f("reserve").textContent = reserveLabel();
-    f("preview-note").hidden = !previewCheckout;
+loadDinners()
+  .then((list) => {
     dates(list);
     const next = list.find((d) => d.seatsLeft > 0);
     if (next) nextTable(next);

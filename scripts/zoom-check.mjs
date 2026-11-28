@@ -46,11 +46,11 @@ const MEASURE = `(() => {
     const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width && s.visibility !== "hidden" && !e.closest("[hidden]") && (r.right > vw + 1 || r.left < -1);
   }).map((e) => (e.textContent || e.name || e.tagName).trim().slice(0, 40));
-  const nt = document.querySelector(".nt-book"), when = document.querySelector(".nt-when");
+  const nt = document.querySelector(".nt-book"), grid = document.querySelector(".nt-grid"), photo = document.querySelector(".nt-photo");
   const fs = (s) => document.querySelector(s) && getComputedStyle(document.querySelector(s)).fontSize;
   return { cssWidth: vw, dpr: devicePixelRatio, overflowX: sw > vw + 1 ? sw - vw : 0, offScreenControls: off,
     nextTable: nt ? { metaPx: fs(".nt-meta"), pricePx: fs('[data-f="price"]'), reserveHeight: Math.round(document.querySelector(".nt-book .btn").getBoundingClientRect().height),
-      gapFromDate: Math.round(nt.getBoundingClientRect().left - when.getBoundingClientRect().right), rightMargin: Math.round(vw - nt.getBoundingClientRect().right) } : undefined };
+      photoGap: Math.round(photo.getBoundingClientRect().left - grid.getBoundingClientRect().right), rightMargin: Math.round(vw - photo.getBoundingClientRect().right) } : undefined };
 })()`;
 
 const results = [];
@@ -90,7 +90,7 @@ let bad = 0;
 for (const r of results) {
   const ok = r.zoomApplied && !r.overflowX && !r.offScreenControls.length;
   if (!ok) bad++;
-  console.log(`${ok ? "✓" : "✗"} ${r.window} at ${r.zoom} (${r.cssWidth} CSS px, dpr ${r.dpr}) ${r.page}${r.zoomApplied ? "" : " ZOOM NOT APPLIED"}${r.overflowX ? ` overflow ${r.overflowX}px` : ""}${r.offScreenControls.length ? ` off-screen: ${r.offScreenControls.join(", ")}` : ""}${r.nextTable ? ` · details ${r.nextTable.metaPx}, price ${r.nextTable.pricePx}, Reserve ${r.nextTable.reserveHeight}px, gap ${r.nextTable.gapFromDate}px` : ""}`);
+  console.log(`${ok ? "✓" : "✗"} ${r.window} at ${r.zoom} (${r.cssWidth} CSS px, dpr ${r.dpr}) ${r.page}${r.zoomApplied ? "" : " ZOOM NOT APPLIED"}${r.overflowX ? ` overflow ${r.overflowX}px` : ""}${r.offScreenControls.length ? ` off-screen: ${r.offScreenControls.join(", ")}` : ""}${r.nextTable ? ` · details ${r.nextTable.metaPx}, price ${r.nextTable.pricePx}, Reserve ${r.nextTable.reserveHeight}px, photo gap ${r.nextTable.photoGap}px` : ""}`);
 }
 console.log(bad ? `${bad} problems` : `All ${results.length} combinations clean`);
 process.exit(bad ? 1 : 0);

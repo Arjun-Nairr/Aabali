@@ -3,7 +3,7 @@ window.SITE = {
   seatCap: 6,
   holdMinutes: 15,
   cancellationPolicy:
-    "Cancel the full booking from your private booking link at least seven days before dinner for a refund. Sample policy text, to be confirmed by the host.",
+    "Cancel the full booking from your private booking link at least seven days before dinner for a refund.",
 };
 
 window.aed = (fils) => "AED " + (fils / 100).toLocaleString("en-AE", { maximumFractionDigits: 2 });

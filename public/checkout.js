@@ -279,7 +279,7 @@ function render() {
   $("#sum-total").textContent = d ? aed(total) : "";
   $("#next").textContent = state.expired
     ? "Hold seats again"
-    : ["Continue", "Review and pay", PAYMENT_CONNECTED ? `Pay ${aed(total)}` : "Payment is switched off"][state.step];
+    : ["Continue", "Review and pay", PAYMENT_CONNECTED ? `Pay ${aed(total)}` : "Payment unavailable"][state.step];
   $("#next").disabled = state.busy
     || (state.step === 0 && !state.expired && (state.list !== "ready" || !avail || !fits())) // a bookable date that fits the party
     || (state.step === 2 && !PAYMENT_CONNECTED && !state.expired);
@@ -436,7 +436,6 @@ setInterval(tick, 1000);
 async function init() {
   render(); // Continue stays disabled while the list loads
   PAYMENT_CONNECTED = (await loadConfig()).payments === true;
-  if (!PAYMENT_CONNECTED) $("#co-eyebrow").textContent = "Preview checkout";
   for (const el of document.querySelectorAll("[data-pay-on]")) el.hidden = !PAYMENT_CONNECTED;
   for (const el of document.querySelectorAll("[data-pay-off]")) el.hidden = PAYMENT_CONNECTED;
   try { dinners = await loadDinners(); state.list = "ready"; } catch (e) {
