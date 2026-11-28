@@ -7,19 +7,19 @@
   <title>Host · A’abali</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..800,100;1,9..144,300..800,100&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../styles.css">
   <link rel="stylesheet" href="admin.css">
 </head>
 <body class="host">
-  <!-- Loading, sign in and "not the host" share a simple centred page -->
+  <!-- Loading, sign in, "not the host" and "couldn't load" share a simple centred page -->
   <div id="gate">
     <header class="co-header">
       <a href="../" class="co-brand"><img src="../assets/logomark.png" alt="A’abali home" width="28"></a>
       <p class="host-who"><span data-who></span> <button type="button" class="link" data-signout hidden>Sign out</button></p>
     </header>
     <main class="host-main">
-      <p id="loading" class="muted">Loading…</p>
+      <p id="loading" class="muted" role="status">Loading…</p>
 
       <section id="signin" hidden>
         <h1 tabindex="-1">Host sign in</h1>
@@ -36,8 +36,16 @@
       <section id="denied" hidden>
         <h1 tabindex="-1">This account can’t manage dinners</h1>
         <p class="lede">You are signed in, but this account isn’t on the host list.</p>
-        <p class="group">To make it the host account, add this user ID to <code>HOST_USER_IDS</code> in <code>.dev.vars</code>, then restart the local server:</p>
+        <p class="group">If you need access, ask the A’abali site owner to approve this account. Share this user ID with them:</p>
         <p><code id="user-id" class="user-id"></code></p>
+      </section>
+
+      <!-- A failed dashboard load is not a sign-in problem: say so and offer a retry, without asking for the password. -->
+      <section id="failed" hidden>
+        <h1 tabindex="-1">The dashboard couldn’t load</h1>
+        <p class="lede" id="failed-msg"></p>
+        <p class="group">Nothing was changed. Your sign-in isn’t the problem, so there’s no need to sign in again.</p>
+        <button type="button" class="btn btn-ghost" id="failed-retry">Try again</button>
       </section>
     </main>
   </div>
@@ -48,14 +56,17 @@
       <div class="side-top">
         <a href="../" class="side-brand"><img src="../assets/logomark.png" alt="" width="26"><span>A’abali <small>Host</small></span></a>
         <button type="button" class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">
-          <span class="visually-hidden">Menu, current view:</span> <span id="nav-current">Bookings</span>
+          <span class="visually-hidden">Menu, current view:</span> <span id="nav-current">Bookings</span><span id="toggle-attn" hidden></span>
         </button>
       </div>
       <nav id="nav" class="nav" aria-label="Host dashboard">
-        <p class="nav-group" id="nav-dinner">Selected dinner</p>
+        <p class="nav-group" id="nav-dinner">This dinner</p>
         <ul aria-labelledby="nav-dinner">
           <li><a href="#bookings">Bookings</a></li>
+          <li><a href="#handle">To handle <span id="nav-attn" hidden></span></a></li>
           <li><a href="#kitchen">Kitchen</a></li>
+          <li><a href="#cash">Dinner cash</a></li>
+          <li><a href="#feedback">Feedback</a></li>
           <li><a href="#details">Dinner details</a></li>
           <li><a href="#menu">Menu</a></li>
         </ul>
@@ -72,41 +83,66 @@
     </aside>
 
     <main class="work">
-      <!-- Shown on dinner-specific views. Locked while the dinner editor is saving. -->
-      <div class="dinner-bar" id="dinner-bar">
-        <label class="field" for="pick">Dinner</label>
-        <div class="dinner-bar-row">
-          <select id="pick"></select>
-          <span class="badge" id="pick-status"></span>
+      <!-- The one place that names the selected dinner. The native select sits over a readable copy of its value, so a
+           long venue wraps on a phone instead of being cut off. Locked while the dinner editor is saving. -->
+      <div class="topbar" id="topbar">
+        <div class="dinner-bar" id="dinner-bar">
+          <label class="bar-k" for="pick">Dinner</label>
+          <div class="pick"><span class="pick-shown" id="pick-shown" aria-hidden="true"></span><select id="pick"></select></div>
           <button type="button" class="link" id="new">New dinner</button>
         </div>
       </div>
 
       <section id="view-bookings" class="view" hidden>
         <div class="view-head">
-          <h1 tabindex="-1">Bookings</h1>
-          <button type="button" class="link" id="bookings-refresh">Refresh</button>
+          <h1 tabindex="-1">Bookings <span class="count" id="bookings-count" hidden></span></h1>
+          <button type="button" class="link" data-refresh>Refresh</button>
         </div>
-        <form id="find" class="find" role="search" aria-label="Find a booking by reference">
-          <label class="field">Find a booking <span class="opt">the reference a guest quotes, e.g. AB-3E9C303B</span>
-            <span class="find-row"><input name="ref" autocomplete="off" spellcheck="false" placeholder="AB-…"><button class="btn btn-ghost">Find</button></span></label>
-          <p class="fine" id="find-msg" role="status"></p>
+        <!-- Find any booking by the reference a guest quotes, across all dinners. -->
+        <form id="find" class="find" role="search" aria-label="Find a booking by reference" novalidate>
+          <label class="visually-hidden" for="find-ref">Find a booking by the reference a guest quotes, like AB-3E9C303B</label>
+          <input id="find-ref" name="ref" autocomplete="off" spellcheck="false" placeholder="Find a booking: AB-…" aria-describedby="find-results">
+          <button class="btn btn-ghost">Find</button>
         </form>
+        <div class="find-results" id="find-results" role="status" hidden></div>
         <div id="bookings-body"></div>
-        <section id="cash-body" class="cash" aria-label="Dinner cash"></section>
+      </section>
+
+      <!-- What needs the host on the selected dinner, each with its next step. The count sits beside it in the menu. -->
+      <section id="view-handle" class="view" hidden>
+        <div class="view-head">
+          <h1 tabindex="-1">To handle</h1>
+          <button type="button" class="link" data-refresh>Refresh</button>
+        </div>
+        <div id="handle-body"></div>
       </section>
 
       <section id="view-kitchen" class="view" hidden>
         <div class="view-head">
           <h1 tabindex="-1">Kitchen</h1>
-          <button type="button" class="link" id="kitchen-refresh">Refresh</button>
+          <button type="button" class="link" data-refresh>Refresh</button>
         </div>
         <div id="kitchen-body"></div>
       </section>
 
+      <section id="view-cash" class="view" hidden>
+        <div class="view-head">
+          <h1 tabindex="-1">Dinner cash</h1>
+          <button type="button" class="link" data-refresh>Refresh</button>
+        </div>
+        <section id="cash-body" class="cash" aria-label="Dinner cash"></section>
+      </section>
+
+      <section id="view-feedback" class="view" hidden>
+        <div class="view-head">
+          <h1 tabindex="-1">Feedback</h1>
+          <button type="button" class="link" data-refresh>Refresh</button>
+        </div>
+        <div id="feedback-body"></div>
+      </section>
+
       <section id="view-details" class="view" hidden>
         <div class="view-head"><h1 tabindex="-1" id="editor-title">Dinner details</h1></div>
-        <dl class="facts" id="summary"></dl>
         <form id="editor" class="group" novalidate>
           <fieldset id="editor-fields">
             <legend class="visually-hidden">Dinner details</legend>
@@ -154,14 +190,15 @@
       </section>
 
       <section id="view-album" class="view" hidden>
-        <div class="view-head"><h1 tabindex="-1">Photo album</h1><span class="badge badge-site">Site-wide</span></div>
-        <p class="lede">One album for the whole site, not tied to a dinner. It fills “The evening” on the homepage, in this order. The first 8 eligible photos appear: published, and, if they show guests or team members, only once their permission is confirmed. Image files of photos with people are only served while permission is confirmed; you can always preview them here.</p>
-        <!-- Ticket 05: photo album, chosen from the supplied photography. -->
+        <div class="view-head"><h1 tabindex="-1">Photo album</h1></div>
+        <p class="lede">Fills “The evening” on the homepage in this order: the first 8 published photos, with people shown only once their permission is confirmed.</p>
+        <!-- Ticket 05: photo album, chosen from the supplied photography. Loaded the first time this view opens. -->
+        <p class="muted" id="album-loading" role="status" hidden>Loading the album…</p>
         <div id="album-load" hidden>
           <p class="form-error" id="album-load-msg" role="alert"></p>
           <button type="button" class="btn btn-ghost" id="album-retry">Try again</button>
         </div>
-        <form id="album-form" novalidate>
+        <form id="album-form" novalidate hidden>
           <fieldset id="album-fields">
             <legend class="visually-hidden">Album photos</legend>
             <ol id="album-rows" class="edit-rows"></ol>

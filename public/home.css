@@ -131,6 +131,8 @@
 .footer-grid { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
 .footer-grid p { margin: 0; }
 .site-footer img { width: 40px; }
+.site-footer a { color: var(--ink); text-underline-offset: 3px; text-decoration-color: var(--line); }
+.site-footer a:hover { text-decoration-color: currentColor; }
 
 /* ---------- Desktop composition ---------- */
 @media (min-width: 900px) {

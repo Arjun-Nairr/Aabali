@@ -128,10 +128,17 @@ async function admin(req, path, sql, user) {
   if (path === "/api/admin/bookings" && req.method === "GET") {
     const hex = (new URL(req.url).searchParams.get("ref") ?? "").trim().toLowerCase().replace(/^ab-?/, "");
     if (!/^[0-9a-f]{8}$/.test(hex)) return err(400, "Enter the 8-character reference, like AB-3E9C303B");
+    // `listed` uses the same rule as the dinner's booking list (dinnerBookings), so the dashboard only offers to open a
+    // booking it can show; expired and released holds are explained instead.
     const rows = await sql.query(
-      `select b.id, b.dinner_id, b.status, b.booker_name from bookings b
-       where b.id::text like $1 and b.status in ('confirmed', 'cancelled', 'held') order by b.created_at`, [`${hex}%`]);
-    return json(rows.map((b) => ({ id: b.id, reference: bookingRef(b.id), dinnerId: b.dinner_id, status: b.status, bookerName: b.booker_name })));
+      `select b.id, b.dinner_id, b.status, b.booker_name, b.seats, b.hold_expires_at, b.hold_expires_at > now() as live,
+              (select status from payments where booking_id = b.id order by created_at desc limit 1) as pay_status,
+              (select count(*)::int from payments where booking_id = b.id and resolution = 'refund_needed') as refunds,
+              (select status from refunds where booking_id = b.id) as cancel_refund
+       from bookings b where b.id::text like $1 order by b.created_at`, [`${hex}%`]);
+    return json(rows.map((b) => ({ id: b.id, reference: bookingRef(b.id), dinnerId: b.dinner_id, bookerName: b.booker_name, seats: b.seats,
+      status: b.status === "held" && !b.live ? "expired" : b.status, holdExpiresAt: new Date(b.hold_expires_at).toISOString(),
+      payment: paymentOf(b), listed: ["confirmed", "cancelled"].includes(b.status) || (b.status === "held" && b.live) || b.refunds > 0 })));
   }
 
   const bm = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings$/);
@@ -1196,6 +1203,16 @@ async function setNoShow(req, sql, dinnerId, bookingId) {
 }
 
 // ---------- Host bookings and kitchen (Ticket 06) ----------
+// A booking's payment outcome, reported apart from its booking state. Shared by the dinner's booking list and the
+// reference lookup, so both say the same thing. Needs b.status, b.cancel_refund, b.refunds and b.pay_status (latest payment).
+const PAY = { requires_payment_instrument: "awaiting", requires_user_action: "awaiting", creating: "awaiting",
+  pending: "processing", completed: "paid", failed: "failed", canceled: "cancelled" };
+// Ticket 08: a cancellation needs the host until its refund completes.
+const CANCEL_REFUND = { pending: "refund_pending", completed: "refunded", failed: "refund_failed" };
+// paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
+const paymentOf = (b) => b.status === "cancelled" && b.cancel_refund ? CANCEL_REFUND[b.cancel_refund]
+  : b.refunds ? (b.status === "confirmed" ? "paid_extra_refund" : "refund_needed") : PAY[b.pay_status] ?? "none";
+
 // Bookings that matter to the host for one dinner: confirmed, live holds, and any booking holding a payment resolved
 // as refund_needed (whatever its note says). A refund on a confirmed booking is an extra (duplicate) payment. Booking and payment states are reported separately; the kitchen view is
 // built from the same guest rows on the client.
@@ -1231,11 +1248,7 @@ async function dinnerBookings(sql, id) {
        order by b.created_at`, [id]),
   ], { isolationLevel: "RepeatableRead", readOnly: true });
   if (!d) return err(404, "Dinner not found");
-  const PAY = { requires_payment_instrument: "awaiting", requires_user_action: "awaiting", creating: "awaiting",
-    pending: "processing", completed: "paid", failed: "failed", canceled: "cancelled" };
   const lc = (t) => t[0].toLowerCase() + t.slice(1);
-  // Ticket 08: a cancellation needs the host until its refund completes.
-  const CANCEL_REFUND = { pending: "refund_pending", completed: "refunded", failed: "refund_failed" };
   // A cancelled booking can owe two refunds: its cancellation refund and an extra (duplicate) payment. Each stays in
   // Needs attention until it is settled, independently of the other.
   const extra = (b) => `${b.refunds === 1 ? "An extra payment was" : `${b.refunds} extra payments were`} received and ${b.refunds === 1 ? "needs" : "need"} a refund.`;
@@ -1254,6 +1267,10 @@ async function dinnerBookings(sql, id) {
     : b.status === "confirmed"
       ? `Booking confirmed. ${extra(b)}`
       : `Paid, but not confirmed${b.refund_note ? ` (${lc(b.refund_note)})` : ""}. ${b.refunds === 1 ? "A refund is" : `${b.refunds} refunds are`} needed.`;
+  // A pending refund the refund job flagged (Ziina's answer was unclear, or it kept another id) needs the host;
+  // an ordinary pending refund only needs waiting for. An extra payment to refund always needs the host.
+  const needsReview = (b) => b.cancel_refund === "pending" && !!b.cancel_refund_error;
+  const needsAction = (b) => !!attention(b) && !(b.cancel_refund === "pending" && !needsReview(b) && !b.refunds);
   return json({
     capacity: d.capacity, confirmedSeats: d.confirmed, heldSeats: d.held, remindersOnHold: d.reminders_on_hold,
     bookings: rows.map((b) => ({
@@ -1261,15 +1278,15 @@ async function dinnerBookings(sql, id) {
       holdExpiresAt: new Date(b.hold_expires_at).toISOString(),
       booking: b.status === "held" && !b.live ? "expired" : b.status, // held | confirmed | released | expired
       // paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
-      payment: b.status === "cancelled" && b.cancel_refund ? CANCEL_REFUND[b.cancel_refund]
-        : b.refunds ? (b.status === "confirmed" ? "paid_extra_refund" : "refund_needed") : PAY[b.pay_status] ?? "none",
+      payment: paymentOf(b),
       refundsNeeded: b.refunds,
       cancellation: b.status !== "cancelled" ? null : {
         by: b.cancelled_by, at: new Date(b.cancelled_at).toISOString(), seatsReleased: b.seats_released ?? b.seats,
-        refund: b.cancel_refund ? { status: b.cancel_refund, amountFils: b.cancel_refund_fils, simulated: b.simulated } : null,
+        refund: b.cancel_refund ? { status: b.cancel_refund, amountFils: b.cancel_refund_fils, simulated: b.simulated, needsReview: needsReview(b) } : null,
       },
       test: !!b.test,
       attention: attention(b),
+      needsAction: needsAction(b), // attention the host acts on now; false while an unflagged refund is simply pending
       booker: { name: b.booker_name, email: b.booker_email, phone: b.booker_phone },
       guests: b.guests,
       // Ticket 10

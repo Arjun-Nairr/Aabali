@@ -1,6 +1,7 @@
-// Host dashboard. Auth goes through /api/auth/* (proxied to Neon Auth); dinners, bookings, menus and the album
-// through /api/admin/*. Views are hash routes (#bookings, #kitchen, #details, #menu, #album); the selected dinner is
-// shared by every dinner view.
+// Host dashboard. Auth goes through /api/auth/* (proxied to Neon Auth); dinners, bookings, cash, menus and the album
+// through /api/admin/*. Views are hash routes (#bookings, #kitchen, #cash, #feedback, #details, #menu, #album); the
+// selected dinner is shared by every dinner view. Each view loads only its own data when it opens: Bookings, Kitchen
+// and Feedback share the dinner's bookings, Dinner cash loads the cash summary, the album loads on its first visit.
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -8,7 +9,9 @@ let dinners = [];
 // null = new, unsaved dinner. Remembered for this tab, so a reload or a view link keeps the same dinner.
 let selectedId = (() => { try { return sessionStorage.getItem("aabali.admin.dinner"); } catch { return null; } })();
 const remember = () => { try { selectedId ? sessionStorage.setItem("aabali.admin.dinner", selectedId) : sessionStorage.removeItem("aabali.admin.dinner"); } catch {} };
+let selectionVersion = 0; // bumped on every dinner change, so a late answer can tell the host has moved on
 let signUp = false;
+let preview = false;      // public preview: payments, refunds and scheduled emails are off (GET /api/config)
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", ...opts.headers } });
@@ -20,7 +23,7 @@ async function api(path, opts = {}) {
 function show(id) {
   $("#gate").hidden = id === "dash";
   $("#dash").hidden = id !== "dash";
-  for (const s of ["loading", "signin", "denied"]) $(`#${s}`).hidden = s !== id;
+  for (const s of ["loading", "signin", "denied", "failed"]) $(`#${s}`).hidden = s !== id;
   if (id === "dash") showView();
   else $(`#${id} h1`)?.focus({ preventScroll: true });
 }
@@ -30,25 +33,33 @@ function setWho(email, signedIn) {
   for (const el of $$("[data-signout]")) el.hidden = !signedIn;
 }
 
+// Only "not signed in" (401) asks for the password and only "not a host" (403) shows the host-list page. Anything else
+// (server error, dropped connection) is a load failure with a retry, not a sign-in problem.
 async function start() {
   try {
     const me = await api("/api/admin/me");
     setWho(me.email, true);
-    await loadDinners();
+    const [, config] = await Promise.all([loadDinners(), api("/api/config").catch(() => ({}))]);
+    preview = config.preview === true;
     show("dash");
-    loadAlbum(); // separate: if the album fails it shows its own retry and dinner management stays usable
   } catch (e) {
-    if (e.status === 403) {
+    if (e.status === 401) {
+      setWho("", false);
+      show("signin");
+    } else if (e.status === 403) {
       const s = await api("/api/auth/get-session").catch(() => null);
       setWho(s?.user?.email, true);
       $("#user-id").textContent = s?.user?.id ?? "unknown";
       show("denied");
     } else {
-      setWho("", false);
-      show("signin");
+      $("#failed-msg").textContent = e.status
+        ? `The server answered with an error (${e.message}). Try again in a moment.`
+        : "The connection dropped before the dashboard arrived. Check the connection and try again.";
+      show("failed");
     }
   }
 }
+$("#failed-retry").onclick = () => { show("loading"); start(); };
 
 // ---- Sign in / create account ----
 $("#auth-mode").onclick = () => {
@@ -84,7 +95,8 @@ for (const b of $$("[data-signout]")) b.onclick = async () => {
 };
 
 // ---- Views ----
-const VIEWS = { bookings: "Bookings", kitchen: "Kitchen", details: "Dinner details", menu: "Menu", album: "Photo album" };
+const VIEWS = { bookings: "Bookings", handle: "To handle", kitchen: "Kitchen", cash: "Dinner cash", feedback: "Feedback", details: "Dinner details", menu: "Menu", album: "Photo album" };
+const BOOKING_VIEWS = ["bookings", "handle", "kitchen", "feedback"]; // views drawn from the dinner's bookings
 const viewName = () => (Object.hasOwn(VIEWS, location.hash.slice(1)) ? location.hash.slice(1) : "bookings");
 
 function showView() {
@@ -94,13 +106,26 @@ function showView() {
   for (const a of $$("#nav a[href^='#']"))
     a.getAttribute("href") === `#${v}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   $("#nav-current").textContent = VIEWS[v];
-  $("#dinner-bar").hidden = v === "album"; // the album is site-wide
+  $("#topbar").hidden = v === "album"; // the album is site-wide
   setNav(false);
-  if (v === "bookings" || v === "kitchen") loadBookings();
-  $(`#view-${v} h1`).focus({ preventScroll: true });
+  loadView(v);
   scrollTo(0, 0);
+  $(`#view-${v} h1`).focus({ preventScroll: true });
+  // Opening a booking from To handle or search: its list is already here, so open it now rather than after the refresh.
+  if (v === "bookings" && pendingOpen && bookings?.dinnerId === pendingOpen.dinnerId) openBooking(pendingOpen.id);
 }
 window.addEventListener("hashchange", () => { if (!$("#dash").hidden) showView(); });
+
+// What the visible view needs, and nothing else. Data already loaded is drawn first, then refreshed. The one extra:
+// the To handle count in the menu belongs to the selected dinner in every view, so its bookings are loaded once if
+// the view doesn't load them itself.
+function loadView(v = viewName()) {
+  if (BOOKING_VIEWS.includes(v)) { drawBookings(); loadBookings(); }
+  else if (v === "cash") { drawCash(); loadCash(); }
+  else if (v === "album" && !album) loadAlbum();
+  if (!BOOKING_VIEWS.includes(v) && selectedId && bookings?.dinnerId !== selectedId) loadBookings();
+}
+for (const b of $$("[data-refresh]")) b.onclick = () => loadView();
 
 // Phone: the navigation folds into a menu button; on laptop the sidebar is always open (CSS).
 function setNav(open) {
@@ -109,7 +134,9 @@ function setNav(open) {
 }
 $("#nav-toggle").onclick = () => setNav($("#nav-toggle").getAttribute("aria-expanded") !== "true");
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("#nav").classList.contains("open")) { setNav(false); $("#nav-toggle").focus(); }
+  if (e.key !== "Escape") return;
+  if ($("#nav").classList.contains("open")) { setNav(false); $("#nav-toggle").focus(); }
+  else if (!$("#find-results").hidden && e.target.closest?.("#find, #find-results")) { clearFind(); $("#find-ref").focus(); }
 });
 
 // ---- Dinners ----
@@ -117,9 +144,12 @@ const past = (d) => new Date(d.startsAt) <= Date.now();
 const statusText = (d) => (d.status === "published" ? "Published" : "Draft") + (past(d) ? " · past" : "");
 const shortDate = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const shortTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", hour: "numeric", minute: "2-digit", hour12: true });
+const year = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", year: "numeric" });
 // Date, time, public venue label and status; dinners that still read the same get their reference added. The exact
-// address never appears here.
-const baseLabel = (d) => `${shortDate.format(new Date(d.startsAt))}, ${shortTime.format(new Date(d.startsAt))} · ${d.venue || "No venue yet"} · ${statusText(d)}`;
+// address never appears here. The year shows only when it isn't this year. Same-day dinners differ by their time.
+const dayLabel = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "short", day: "numeric", month: "short" });
+const dateLabel = (d) => (year.format(new Date(d.startsAt)) === year.format(new Date()) ? dayLabel : shortDate).format(new Date(d.startsAt));
+const baseLabel = (d) => `${dateLabel(d)}, ${shortTime.format(new Date(d.startsAt))} · ${d.venue || "No venue yet"} · ${statusText(d)}`;
 const label = (d) => {
   const base = baseLabel(d);
   return dinners.filter((x) => baseLabel(x) === base).length > 1 ? `${base} · ref ${d.id.slice(0, 6).toUpperCase()}` : base;
@@ -129,7 +159,7 @@ const selected = () => dinners.find((x) => x.id === selectedId);
 async function loadDinners() {
   dinners = await api("/api/admin/dinners");
   if (selectedId === null || !dinners.some((d) => d.id === selectedId)) {
-    // Open on the next dinner; fall back to the latest one.
+    // Open on the next published dinner; then the next draft; then the latest one.
     const upcoming = dinners.filter((d) => new Date(d.startsAt) > Date.now());
     const next = upcoming.find((d) => d.status === "published") ?? upcoming[0] ?? dinners.at(-1);
     selectedId = next?.id ?? null;
@@ -140,18 +170,27 @@ async function loadDinners() {
 
 function renderPicker() {
   remember();
-  $("#pick").innerHTML = dinners.map((d) => `<option value="${d.id}">${label(d)}</option>`).join("")
+  $("#pick").innerHTML = dinners.map((d) => `<option value="${d.id}">${esc(label(d))}</option>`).join("")
     + (selectedId === null ? `<option value="" selected>New dinner (unsaved)</option>` : "");
   if (selectedId) $("#pick").value = selectedId;
-  $("#pick").title = $("#pick").selectedOptions[0]?.textContent ?? "";
-  const d = selected();
-  $("#pick-status").textContent = d ? statusText(d) : "Not saved yet";
-  $("#pick-status").className = `badge ${d?.status === "published" ? "badge-live" : ""}`;
+  $("#pick-shown").textContent = $("#pick").title = $("#pick").selectedOptions[0]?.textContent ?? "";
 }
 
-$("#pick").onchange = () => { selectedId = $("#pick").value || null; renderPicker(); renderSelected(); };
+// The one place the selected dinner changes. Refused while the dinner editor is saving: the save's answer belongs to
+// the dinner on screen, and its fields stay locked until it arrives.
+function selectDinner(id) {
+  if (savingDinner) return false;
+  if (id === selectedId) return true;
+  selectedId = id;
+  selectionVersion++;
+  pendingOpen = null;
+  renderPicker();
+  renderSelected();
+  return true;
+}
+$("#pick").onchange = () => { if (!selectDinner($("#pick").value || null)) $("#pick").value = selectedId ?? ""; };
 $("#new").onclick = () => {
-  selectedId = null; renderPicker(); renderSelected();
+  if (!selectDinner(null)) return;
   if (viewName() !== "details") location.hash = "details";
   $("[name=date]").focus();
 };
@@ -160,8 +199,10 @@ $("#new").onclick = () => {
 function renderSelected() {
   renderDetails();
   renderMenu(selected());
-  bookings = null;
-  if (["bookings", "kitchen"].includes(viewName())) loadBookings();
+  bookings = null; bookingsReq++; bookingsError = null;
+  openRows.clear();
+  drawAttentionCount();
+  if (!$("#dash").hidden) loadView(); // on start, showView loads
 }
 
 // ---- Dinner details ----
@@ -173,16 +214,8 @@ const draftKey = () => selectedId ?? "new";
 function renderDetails() {
   const d = selected(), form = $("#editor"), draft = detailDrafts.get(draftKey());
   $("#edit-error").textContent = $("#edit-ok").textContent = "";
+  // The editor shows the saved values; the header carries only the date and a Draft flag.
   $("#editor-title").textContent = d ? "Dinner details" : "New dinner";
-  $("#summary").hidden = !d;
-  if (d) {
-    $("#summary").innerHTML = `
-      <div><dt>Status</dt><dd>${d.status === "published" ? "Published" : "Draft, not visible to guests"}${past(d) ? " · past" : ""}</dd></div>
-      <div><dt>Date</dt><dd>${dubai.date(d.startsAt)}, ${dubai.time(d.startsAt)}</dd></div>
-      <div><dt>Capacity</dt><dd>${d.capacity} seats</dd></div>
-      <div><dt>Price</dt><dd>${aed(d.priceFils)} per seat</dd></div>
-      <div><dt>Exact address</dt><dd>${d.address ? "Added (private)" : "Not added yet. Reminders wait for it."}</dd></div>`;
-  }
   const v = draft ?? {
     date: d ? dubai.ymd(d.startsAt) : "", time: d ? dubai.hm(d.startsAt) : "19:30", venue: d?.venue ?? "", address: d?.address ?? "",
     capacity: d?.capacity ?? "", price: d ? String(d.priceFils / 100) : "", arrivalDetails: d?.arrivalDetails ?? "",
@@ -219,9 +252,10 @@ $("#publish").onclick = () => {
     .then((saved) => [saved, published ? "Saved and published. Guests can now see this dinner." : "Saved and unpublished. This dinner is now a draft."]));
 };
 
-// While Save, Publish or Unpublish is in flight, the editor fields, the dinner selector and New dinner are locked,
-// so nothing the host does can be overwritten by the response. The response is applied to the dinner it belongs to
-// (no full reload: other dinners, menu drafts and the album are untouched).
+// While Save, Publish or Unpublish is in flight, the editor fields, the dinner selector, New dinner and opening a
+// booking on another dinner are locked (selectDinner refuses), so nothing the host does can be overwritten by the
+// response. The response is applied to the dinner it belongs to (no full reload: other dinners, menu drafts and the
+// album are untouched).
 async function act(id, request) {
   if (savingDinner) return;
   savingDinner = true;
@@ -235,13 +269,15 @@ async function act(id, request) {
     else dinners.push({ ...saved, menu: [], menuConfirmed: false });
     dinners.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
     detailDrafts.delete(id ?? "new");
-    if (!id) { selectedId = saved.id; renderMenu(selected()); }
+    if (!id) { selectedId = saved.id; selectionVersion++; renderMenu(selected()); }
     else if (selectedId === saved.id) menuLabelNote();
     renderPicker();
     renderDetails();
     $("#edit-ok").textContent = msg;
-    if (bookings?.dinnerId === saved.id) { bookings = null; bookingsReq++; } // never show the old capacity again
-    if (["bookings", "kitchen"].includes(viewName())) loadBookings();
+    // Never show the old capacity or price again: drop this dinner's bookings and cash, and reload the visible view.
+    if (bookings?.dinnerId === saved.id) { bookings = null; bookingsReq++; }
+    if (cash?.dinnerId === saved.id) cash = null;
+    loadView();
   } catch (err) {
     $("#edit-ok").textContent = "";
     if (err.status === 401) return start();
@@ -256,163 +292,267 @@ function lockDinner(on) {
   $("#dinner-bar").classList.toggle("is-locked", on);
 }
 
-// ---- Bookings and kitchen (Ticket 06) ----
+// ---- Bookings, kitchen and feedback (Tickets 06 and 10) ----
 let bookings = null;        // { dinnerId, capacity, confirmedSeats, heldSeats, bookings: [...] } for the selected dinner
 let bookingsReq = 0;
+let bookingsError = null;
+const openRows = new Set(); // booking ids the host has expanded on this dinner; kept across refreshes
 const BOOKING = { confirmed: "Confirmed", held: "Held", released: "Released", expired: "Hold expired", cancelled: "Cancelled by guest" };
 const PAYMENT = { paid: "Paid", processing: "Processing", awaiting: "Awaiting payment", failed: "Payment failed",
-  cancelled: "Cancelled", none: "Not started", refund_needed: "Paid · refund needed", paid_extra_refund: "Paid · extra payment to refund",
+  cancelled: "Cancelled", none: "No payment yet", refund_needed: "Paid · refund needed", paid_extra_refund: "Paid · extra payment to refund",
   refund_pending: "Refund pending", refunded: "Refunded", refund_failed: "Refund failed" }; // Ticket 08 (simulated until Ziina)
 const PAY_TONE = { paid: "ok", processing: "wait", awaiting: "wait", failed: "bad", cancelled: "off", none: "off", refund_needed: "bad", paid_extra_refund: "bad", refund_pending: "wait", refunded: "ok", refund_failed: "bad" };
 const BOOK_TONE = { confirmed: "ok", held: "wait", released: "off", expired: "off", cancelled: "off" };
 
-async function loadBookings({ refreshCash = true } = {}) {
-  if (refreshCash) loadCash(); // Ticket 11: the Dinner cash section under the bookings list
+async function loadBookings() {
   const id = selectedId, req = ++bookingsReq;
   if (!id) return drawBookings();
-  if (bookings?.dinnerId !== id) { bookings = null; drawBookings("Loading bookings…"); }
   try {
     const data = await api(`/api/admin/dinners/${id}/bookings`);
     if (req !== bookingsReq || id !== selectedId) return; // a newer request or another dinner took over
     bookings = { dinnerId: id, ...data };
+    bookingsError = null;
     drawBookings();
-    if (pendingOpen) openBooking(pendingOpen, true);
+    if (pendingOpen?.dinnerId === id) openBooking(pendingOpen.id);
   } catch (err) {
-    if (req !== bookingsReq) return;
+    if (req !== bookingsReq || id !== selectedId) return;
     if (err.status === 401) return start();
-    bookings = null;
-    drawBookings(null, err.message);
+    bookingsError = err.message; // keep what was shown; say the refresh failed
+    drawBookings();
   }
 }
-$("#bookings-refresh").onclick = $("#kitchen-refresh").onclick = () => loadBookings();
 document.addEventListener("click", (e) => { if (e.target.matches("[data-retry-bookings]")) loadBookings(); });
+// Remember which bookings the host opened, so a refresh redraws them open.
+document.addEventListener("toggle", (e) => {
+  const id = e.target.matches?.("details.booking") && e.target.dataset.id;
+  if (id) e.target.open ? openRows.add(id) : openRows.delete(id);
+}, true);
 
 const OTHER_DIET = "Other (add a note)";
 const dietCell = (g) => (g.diet === OTHER_DIET ? `<strong>Other:</strong> ${esc(g.notes) || `<span class="muted">no note</span>`}` : esc(g.diet));
 const tag = (tone, text) => `<span class="pill pill-${tone}">${esc(text)}</span>`;
 const allergyList = (g) => g.allergies.length ? `<span>${g.allergies.map((a) => `<span class="allergen">${esc(a)}</span>`).join(" ")}</span>` : `<span class="muted">None</span>`;
+const seatsWord = (n) => `${n} ${n === 1 ? "seat" : "seats"}`;
 
-function drawBookings(loading, error) {
-  const d = selected();
-  let main, kitchen;
-  if (!d) {
-    main = kitchen = `<p class="fine">Save the new dinner first. Its bookings appear here.</p>`;
-  } else if (error) {
-    main = kitchen = `<p class="form-error" role="alert">Bookings couldn’t be loaded (${esc(error)}).</p><button type="button" class="btn btn-ghost" data-retry-bookings>Try again</button>`;
-  } else if (!bookings) {
-    main = kitchen = `<p class="muted" role="status">${loading ?? "Loading bookings…"}</p>`;
-  } else {
-    main = bookingsHtml(bookings);
-    kitchen = kitchenHtml(bookings);
-  }
-  $("#bookings-body").innerHTML = main;
-  $("#kitchen-body").innerHTML = kitchen;
+// What needs the host on this dinner. `list`: bookings the host must act on (the Worker's needsAction: a flagged
+// refund, an extra payment to refund, a failed refund...). `waiting`: ordinary pending refunds, nothing to do unless
+// they fail. `address`: an upcoming dinner with confirmed guests and no exact address (reminders wait for it;
+// `reminders` of them are already due). The count is what the host can act on.
+const actionable = (x) => x.needsAction;
+function attentionOf(b) {
+  const d = dinners.find((x) => x.id === b.dinnerId);
+  const reminders = b.remindersOnHold ?? 0;
+  const address = reminders > 0 || (!!d && !d.address?.trim() && !past(d) && b.confirmedSeats > 0);
+  const list = b.bookings.filter(actionable), waiting = b.bookings.filter((x) => x.attention && !actionable(x));
+  return { list, waiting, reminders, address, total: list.length + (address ? 1 : 0) };
+}
+// Shown beside To handle (and on the phone menu button) only once the selected dinner's bookings are loaded, so it
+// never shows another dinner's number.
+function drawAttentionCount() {
+  const shown = bookings?.dinnerId === selectedId, n = shown ? attentionOf(bookings).total : 0;
+  $("#nav-attn").hidden = $("#toggle-attn").hidden = !n;
+  $("#nav-attn").innerHTML = `<span class="nav-count" aria-hidden="true">${n}</span><span class="visually-hidden">, ${n} for this dinner</span>`;
+  $("#toggle-attn").innerHTML = `<span class="nav-count" aria-hidden="true">${n}</span><span class="visually-hidden">, ${n} to handle</span>`;
+  $("#bookings-count").hidden = !shown;
+  if (shown) $("#bookings-count").textContent = bookings.bookings.filter((x) => x.booking !== "cancelled").length;
+}
+
+// Draws only the visible bookings-based view. The open rows and the focused control survive the redraw.
+function drawBookings() {
+  drawAttentionCount();
+  const v = viewName();
+  if (!BOOKING_VIEWS.includes(v)) return;
+  const el = $(`#${v}-body`), d = selected();
+  const fk = document.activeElement?.closest?.(`#${v}-body`) ? document.activeElement.dataset.fk : null;
+  const failed = bookingsError
+    ? `<div class="load-fail" role="alert"><p class="form-error">${bookings ? "The latest bookings couldn’t be loaded; showing what was loaded before." : "Bookings couldn’t be loaded."} (${esc(bookingsError)})</p>
+       <button type="button" class="btn btn-ghost" data-retry-bookings data-fk="retry">Try again</button></div>` : "";
+  if (!d) el.innerHTML = `<p class="fine">Save the new dinner first. Its bookings appear here.</p>`;
+  else if (bookings?.dinnerId !== d.id) el.innerHTML = failed || `<p class="muted" role="status">Loading bookings…</p>`;
+  else el.innerHTML = failed + { bookings: bookingsHtml, handle: handleHtml, kitchen: kitchenHtml, feedback: feedbackHtml }[v](bookings);
+  if (fk) el.querySelector(`[data-fk="${fk}"]`)?.focus({ preventScroll: true });
 }
 
 // ---- Find a booking by the reference a guest quotes (AB-…), across all dinners ----
-let pendingOpen = null;
-function openBooking(id, found = false) {
-  const el = $(`#b-${id}`);
-  if (!el) return;
+// Only the newest search answers. It opens the booking by itself only when nothing changed meanwhile (same dinner
+// choice, no dinner save in progress) and the booking is in that dinner's list; otherwise each match is listed with
+// what can be done about it.
+let pendingOpen = null;     // { id, dinnerId }: open this booking once its dinner's bookings are drawn
+let findSeq = 0, findHits = [], lastRef = "";
+function clearFind() { findSeq++; findHits = []; $("#find-results").hidden = true; $("#find-results").innerHTML = ""; }
+function findNote(html) { $("#find-results").innerHTML = html; $("#find-results").hidden = false; }
+
+const hitWhere = (h) => { const d = dinners.find((x) => x.id === h.dinnerId); return d ? baseLabel(d) : "a dinner that no longer exists"; };
+function hitHtml(h) {
+  const who = esc(h.bookerName || "Guest details not entered yet"), seats = seatsWord(h.seats);
+  // Booking state and payment outcome come from the server separately: a lapsed hold can still have a late payment.
+  const booking = h.status === "expired" ? `Hold expired ${dubai.date(h.holdExpiresAt)}, ${dubai.time(h.holdExpiresAt)}`
+    : h.status === "released" ? "Hold released" : BOOKING[h.status] ?? h.status;
+  const unpaid = ["none", "failed", "cancelled"].includes(h.payment);
+  const payment = h.payment === "none" ? "No payment made" : PAYMENT[h.payment] ?? h.payment;
+  return `<li><p><strong>${esc(h.reference)}</strong> · ${who} · ${seats}<br>${tag(BOOK_TONE[h.status] ?? "off", booking)} ${tag(PAY_TONE[h.payment] ?? "off", payment)}
+    <br><span class="fine">${esc(hitWhere(h))}</span></p>
+    ${h.listed ? `<button type="button" class="btn btn-ghost btn-sm" data-hit="${h.id}">Open booking</button>`
+      : `<p class="fine">${unpaid ? "Not in the booking list: no payment was made and no seats are held, so there is nothing to do."
+        : "Not in the booking list: no seats are held and the payment hasn’t completed. If it completes, the booking appears in the list with a refund to make."}</p>`}</li>`;
+}
+function showHits(hits, ref, intro = "") {
+  findHits = hits;
+  if (!hits.length) return findNote(`<p>No booking has the reference <strong>${esc(ref.toUpperCase())}</strong>. Check it with the guest.</p>
+    <button type="button" class="link" data-find-close>Close</button>`);
+  findNote(`${intro ? `<p class="find-why">${intro}</p>` : ""}${hits.length > 1 ? `<p>${hits.length} bookings share this reference. Ask the guest for the booker’s name or email.</p>` : ""}
+    <ul class="hits">${hits.map(hitHtml).join("")}</ul><button type="button" class="link" data-find-close>Close</button>`);
+}
+
+$("#find").onsubmit = async (e) => {
+  e.preventDefault();
+  const ref = $("#find-ref").value.trim();
+  if (!ref) return $("#find-ref").focus();
+  const seq = ++findSeq, version = selectionVersion;
+  lastRef = ref;
+  findNote(`<p>Looking for ${esc(ref.toUpperCase())}…</p>`);
+  try {
+    const hits = await api(`/api/admin/bookings?ref=${encodeURIComponent(ref)}`);
+    if (seq !== findSeq) return; // a newer search (or Close) took over
+    const one = hits.length === 1 && hits[0].listed ? hits[0] : null;
+    if (one && version === selectionVersion && !savingDinner) {
+      showHits(hits, ref);
+      goToBooking(one);
+    } else {
+      showHits(hits, ref, one && savingDinner ? "The dinner editor is still saving, so this booking wasn’t opened. Open it when the save finishes."
+        : one && version !== selectionVersion ? "You changed dinner while this search ran, so it didn’t switch you back. Open it when you’re ready." : "");
+    }
+  } catch (err) {
+    if (seq !== findSeq) return;
+    if (err.status === 401) return start();
+    findNote(`<p class="form-error">${esc(err.status ? err.message : "The search couldn’t reach the server. Try again.")}</p>
+      <button type="button" class="link" data-find-close>Close</button>`);
+  }
+};
+document.addEventListener("click", (e) => {
+  if (e.target.matches("[data-find-close]")) { clearFind(); return $("#find-ref").focus(); }
+  const id = e.target.dataset?.hit;
+  if (!id) return;
+  const h = findHits.find((x) => x.id === id);
+  if (h && !goToBooking(h)) {
+    showHits(findHits, lastRef, "The dinner editor is still saving. Open the booking when the save finishes.");
+    $(`[data-hit="${id}"]`)?.focus();
+  }
+});
+
+// Selects the booking's dinner, shows Bookings and opens the row (now, or when its list arrives).
+function goToBooking(h) {
+  const changed = h.dinnerId !== selectedId;
+  if (changed && !selectDinner(h.dinnerId)) return false;
+  pendingOpen = { id: h.id, dinnerId: h.dinnerId };
+  if (viewName() !== "bookings") location.hash = "bookings"; // showView draws and loads; loadBookings opens it
+  else if (bookings?.dinnerId === h.dinnerId) openBooking(h.id);
+  else if (!changed) loadBookings(); // a dinner change already started its load
+  return true;
+}
+function openBooking(id) {
   pendingOpen = null;
+  const el = $(`#b-${id}`);
+  if (!el) {
+    findNote(`<p>That booking isn’t in this dinner’s list any more. Refresh, then search again.</p><button type="button" class="link" data-find-close>Close</button>`);
+    return;
+  }
+  for (const f of $$(".booking.found")) f.classList.remove("found");
   el.open = true;
-  el.classList.toggle("found", found);
+  openRows.add(id);
+  el.classList.add("found");
   el.scrollIntoView({ block: "start" });
   el.querySelector("summary").focus({ preventScroll: true });
 }
-$("#find").onsubmit = async (e) => {
-  e.preventDefault();
-  const ref = e.target.ref.value.trim(), msg = $("#find-msg");
-  if (!ref) return e.target.ref.focus();
-  msg.textContent = "Looking…";
-  try {
-    const hits = await api(`/api/admin/bookings?ref=${encodeURIComponent(ref)}`);
-    if (!hits.length) { msg.textContent = `No booking has the reference ${ref.toUpperCase()}. Check it with the guest.`; return; }
-    const h = hits[0], d = dinners.find((x) => x.id === h.dinnerId);
-    msg.textContent = `Found ${h.reference} · ${h.bookerName || "no name yet"} · ${h.status}${d ? ` · ${baseLabel(d)}` : ""}${hits.length > 1 ? ` (${hits.length - 1} more share this reference; ask for the booker’s email)` : ""}`;
-    pendingOpen = h.id;
-    if (h.dinnerId !== selectedId) { selectedId = h.dinnerId; renderPicker(); renderSelected(); }
-    else if (bookings?.dinnerId === selectedId) openBooking(h.id, true);
-    else loadBookings();
-  } catch (err) {
-    if (err.status === 401) return start();
-    msg.textContent = err.message;
-  }
-};
-
-// Jump within Bookings to the list, Dinner cash or Feedback (hash links would change the view).
+// To handle: open the booking in Bookings (Back returns here), or go to the field that fixes a dinner task.
 document.addEventListener("click", (e) => {
-  const id = e.target.dataset?.jump;
-  if (!id) return;
-  e.preventDefault();
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.scrollIntoView({ block: "start" });
-  el.focus({ preventScroll: true });
+  const id = e.target.dataset?.open, field = e.target.dataset?.fix;
+  if (id) goToBooking({ id, dinnerId: selectedId });
+  else if (field) {
+    addEventListener("hashchange", () => $(`#editor [name=${field}]`).focus(), { once: true }); // runs after showView
+    location.hash = "details";
+  }
 });
 
+function bookingRow(x) {
+  const name = x.booker.name || "Guest details not entered yet";
+  const until = x.booking === "held" ? ` until ${dubai.time(x.holdExpiresAt)}` : "";
+  const guests = x.guests.length
+    ? x.guests.map((g) => `${esc(g.name)}${g.allergies.length ? ` <span class="g-alg" title="Allergies: ${esc(g.allergies.join(", "))}">${esc(g.allergies.join(", "))}</span>` : ""}`).join(" · ")
+    : `<span class="muted">Not entered yet</span>`;
+  return `<details class="booking${actionable(x) ? " needs" : ""}" id="b-${x.id}" data-id="${x.id}"${openRows.has(x.id) ? " open" : ""}>
+    <summary data-fk="s-${x.id}">
+      <span class="b-name"><strong>${esc(name)}</strong>${x.test ? ` <span class="test">test</span>` : ""}<small class="b-ref">${x.reference}</small></span>
+      <span class="b-seats">${seatsWord(x.seats)}</span>
+      <span class="b-guests">${guests}</span>
+      <span class="b-state"><span class="b-k">Booking</span>${tag(BOOK_TONE[x.booking], BOOKING[x.booking] + until)}${x.noShow ? ` ${tag("off", "No-show")}` : ""}</span>
+      <span class="b-state"><span class="b-k">Payment</span>${tag(PAY_TONE[x.payment], PAYMENT[x.payment])}</span>
+      <span class="b-open" aria-hidden="true"></span>
+    </summary>
+    <div class="b-body">
+      ${x.attention ? `<p class="attention-note">${esc(x.attention)}</p>` : ""}
+      ${x.cancellation ? `<p class="cancel-note">Cancelled by ${esc(x.booker.name || "the guest")} through Manage Booking on ${dubai.date(x.cancellation.at)} at ${dubai.time(x.cancellation.at)}.
+        ${seatsWord(x.cancellation.seatsReleased)} released to sale.
+        ${x.cancellation.refund ? `Refund ${aed(x.cancellation.refund.amountFils)}: ${PAYMENT[x.payment].toLowerCase()}${x.cancellation.refund.simulated ? " (simulated, test policy)" : " (Ziina test refund, test policy)"}.`
+          : "No refund record was found for this cancellation."}</p>` : ""}
+      <p class="fine">Reference <strong>${x.reference}</strong> · booked by ${esc(x.booker.name || "—")} · ${esc(x.booker.email || "no email yet")} · ${esc(x.booker.phone || "no phone yet")}</p>
+      ${noShowHtml(x)}${x.feedback ? feedbackItem(x) : x.feedbackEmail ? `<p class="fine">Feedback email ${FEEDBACK_EMAIL[x.feedbackEmail]}; no response yet.</p>` : ""}
+      ${x.guests.length ? `<table class="guests">
+        <thead><tr><th scope="col">Seat</th><th scope="col">Guest</th><th scope="col">Allergies</th><th scope="col">Dietary preference</th><th scope="col">Notes</th></tr></thead>
+        <tbody>${x.guests.map((g) => `<tr>
+          <td data-l="Seat">${g.seat}</td><td data-l="Guest"><strong>${esc(g.name)}</strong></td>
+          <td data-l="Allergies">${allergyList(g)}</td><td data-l="Diet">${dietCell(g)}</td>
+          <td data-l="Notes">${esc(g.notes) || `<span class="muted">—</span>`}</td></tr>`).join("")}</tbody>
+      </table>` : `<p class="fine">Guest names, allergies and dietary preferences arrive when the booker completes the guest details.</p>`}
+    </div>
+  </details>`;
+}
+
+// Bookings: one line of seats, then the list. What needs the host lives in To handle; alert rows stay marked here.
 function bookingsHtml(b) {
-  const full = Math.round((b.confirmedSeats / b.capacity) * 100);
-  const attention = b.bookings.filter((x) => x.attention);
-  const held = b.remindersOnHold ?? 0, needs = attention.length + held; // Ticket 09: reminders held for a missing venue
   const anyTest = b.bookings.some((x) => x.test);
-  const released = b.bookings.reduce((n, x) => n + (x.cancellation?.seatsReleased ?? 0), 0);
-  const row = (x) => {
-    const name = x.booker.name || "Guest details not entered yet";
-    const until = x.booking === "held" ? ` until ${dubai.time(x.holdExpiresAt)}` : "";
-    return `<details class="booking${x.attention ? " needs" : ""}" id="b-${x.id}">
-      <summary>
-        <span class="b-name"><strong>${esc(name)}</strong>${x.test ? ` <span class="test">test</span>` : ""}<small class="b-ref">${x.reference}</small></span>
-        <span class="b-seats">${x.seats} ${x.seats === 1 ? "seat" : "seats"}</span>
-        <span class="b-state"><span class="b-k">Booking</span>${tag(BOOK_TONE[x.booking], BOOKING[x.booking] + until)}${x.noShow ? ` ${tag("off", "No-show")}` : ""}</span>
-        <span class="b-state"><span class="b-k">Payment</span>${tag(PAY_TONE[x.payment], PAYMENT[x.payment])}</span>
-        <span class="b-open" aria-hidden="true"></span>
-      </summary>
-      <div class="b-body">
-        ${x.attention ? `<p class="attention-note">${esc(x.attention)}</p>` : ""}
-        ${x.cancellation ? `<p class="cancel-note">Cancelled by ${esc(x.booker.name || "the guest")} through Manage Booking on ${dubai.date(x.cancellation.at)} at ${dubai.time(x.cancellation.at)}.
-          ${x.cancellation.seatsReleased} ${x.cancellation.seatsReleased === 1 ? "seat" : "seats"} released to sale.
-          ${x.cancellation.refund ? `Refund ${aed(x.cancellation.refund.amountFils)}: ${PAYMENT[x.payment].toLowerCase()}${x.cancellation.refund.simulated ? " (simulated, test policy)" : " (Ziina test refund, test policy)"}.`
-            : "No refund record was found for this cancellation."}</p>` : ""}
-        <p class="fine">Reference <strong>${x.reference}</strong> · booked by ${esc(x.booker.name || "—")} · ${esc(x.booker.email || "no email yet")} · ${esc(x.booker.phone || "no phone yet")}</p>
-        ${noShowHtml(x)}${x.feedback ? feedbackItem(x) : x.feedbackEmail ? `<p class="fine">Feedback email ${FEEDBACK_EMAIL[x.feedbackEmail]}; no response yet.</p>` : ""}
-        ${x.guests.length ? `<table class="guests">
-          <thead><tr><th scope="col">Seat</th><th scope="col">Guest</th><th scope="col">Allergies</th><th scope="col">Dietary preference</th><th scope="col">Notes</th></tr></thead>
-          <tbody>${x.guests.map((g) => `<tr>
-            <td data-l="Seat">${g.seat}</td><td data-l="Guest"><strong>${esc(g.name)}</strong></td>
-            <td data-l="Allergies">${allergyList(g)}</td><td data-l="Diet">${dietCell(g)}</td>
-            <td data-l="Notes">${esc(g.notes) || `<span class="muted">—</span>`}</td></tr>`).join("")}</tbody>
-        </table>` : `<p class="fine">Guest names, allergies and dietary preferences arrive when the booker completes the guest details.</p>`}
-      </div>
-    </details>`;
-  };
+  const open = Math.max(b.capacity - b.confirmedSeats - b.heldSeats, 0);
   // Active bookings first; cancelled ones in their own group so they can't be mistaken for guests who are coming.
   const active = b.bookings.filter((x) => x.booking !== "cancelled"), gone = b.bookings.filter((x) => x.booking === "cancelled");
-  const cols = `<div class="b-cols" aria-hidden="true"><span>Booked by</span><span>Seats</span><span>Booking</span><span>Payment</span><span></span></div>`;
+  const cols = `<div class="b-cols" aria-hidden="true"><span>Booked by</span><span>Seats</span><span class="b-guests">Guests</span><span>Booking</span><span>Payment</span><span></span></div>`;
   return `
-    <div class="stats">
-      <div class="stat"><p class="stat-k">Confirmed seats</p><p class="stat-v"><strong>${b.confirmedSeats}</strong> of ${b.capacity}</p>
-        <div class="meter" aria-hidden="true"><span style="width:${Math.min(full, 100)}%"></span></div>
-        <p class="fine">${full}% full${b.heldSeats ? ` · ${b.heldSeats} more ${b.heldSeats === 1 ? "seat" : "seats"} on hold` : ""} · ${Math.max(b.capacity - b.confirmedSeats - b.heldSeats, 0)} open</p>
-        ${released ? `<p class="fine">Cancellations have released ${released} ${released === 1 ? "seat" : "seats"} on this dinner in total, counting seats that were resold and cancelled again.</p>` : ""}</div>
-      <div class="stat${needs ? " stat-alert" : ""}"><p class="stat-k">Needs attention</p><p class="stat-v"><strong>${needs}</strong> ${needs === 1 ? "booking" : "bookings"}</p>
-        <p class="fine">${needs ? "Listed below" : "Nothing needs you right now"}</p></div>
-    </div>
-    ${needs ? `<div class="attention" role="region" aria-label="Needs attention"><h2 class="label">Needs attention</h2><ul>${held ? `<li><strong>Reminders on hold</strong>:
-        ${held} ${held === 1 ? "booking is" : "bookings are"} due the 24-hour reminder, but this dinner has no exact address. Add the address and the
-        ${held === 1 ? "reminder goes" : "reminders go"} out on the next scheduled run. <a href="#details">Dinner details</a></li>` : ""}${attention.map((x) =>
-      `<li><strong>${esc(x.booker.name || "A booking")}</strong>, ${x.seats} ${x.seats === 1 ? "seat" : "seats"}: ${esc(x.attention)} <a href="#b-${x.id}" data-open="${x.id}">Open booking</a></li>`).join("")}</ul></div>` : ""}
-    <p class="jump">Jump to <a href="#b-list" data-jump="b-list">Bookings</a> · <a href="#cash-h" data-jump="cash-h">Dinner cash</a> · <a href="#fb-h" data-jump="fb-h">Feedback</a></p>
-    <div class="list-head"><h2 class="label" id="b-list" tabindex="-1">Bookings <span class="count">${active.length}</span></h2>
-      ${anyTest ? `<p class="fine">Payments marked “test” are Ziina test-mode payments or development fixtures; no money moves. Refunds follow a test cancellation policy and are made in Ziina test mode or simulated. Live payments need the owner’s approval after Ticket 13.</p>` : ""}</div>
-    ${active.length ? cols + active.map(row).join("") : `<p class="fine">No active bookings. Confirmed bookings and live holds appear here.</p>`}
-    ${gone.length ? `<h2 class="label b-gone-h">Cancelled <span class="count">${gone.length}</span></h2><div class="b-gone">${gone.map(row).join("")}</div>` : ""}
-    ${feedbackSection(b)}`;
+    <p class="seat-line"><strong>${b.confirmedSeats}</strong> of ${b.capacity} confirmed · <strong>${b.heldSeats}</strong> held · <strong>${open}</strong> open</p>
+    ${active.length ? cols + active.map(bookingRow).join("") : `<p class="empty">No bookings yet. Confirmed bookings and guests in checkout appear here as soon as they reserve.</p>`}
+    ${gone.length ? `<h2 class="label b-gone-h">Cancelled <span class="count">${gone.length}</span></h2><div class="b-gone">${gone.map(bookingRow).join("")}</div>` : ""}
+    ${anyTest ? `<p class="fine b-test">Payments marked “test” are Ziina test-mode payments or development fixtures; no money moves. Refunds follow a test cancellation policy and are made in Ziina test mode or simulated. Live payments need the owner’s approval after Ticket 13.</p>` : ""}`;
+}
+
+// To handle: each card is the issue, the booking (or dinner) it belongs to, and the next step. The full explanation is in
+// the booking's details. Needs you first; ordinary pending refunds below, uncounted.
+function taskTitle(x) {
+  if (x.cancellation?.refund?.needsReview) return "Check a refund in Ziina";
+  if (x.payment === "refund_failed") return "Refund failed";
+  if (x.refundsNeeded) return x.booking === "confirmed" || x.booking === "cancelled" ? "Refund an extra payment" : "Refund a late payment";
+  if (x.booking === "cancelled" && !x.cancellation?.refund) return "Check whether a refund is owed";
+  return "Needs a look";
+}
+function handleHtml(b) {
+  const { list, waiting, reminders, address } = attentionOf(b);
+  const who = (x) => `${esc(x.booker.name || "A booking")} · ${seatsWord(x.seats)} · ${x.reference}`;
+  const card = (cls, title, sub, action) => `<li class="task ${cls}"><div class="task-text"><h3 class="task-h">${esc(title)}</h3>
+      <p class="task-who">${sub}</p></div>${action}</li>`;
+  const todo = list.map((x) => card("task-do", taskTitle(x), who(x),
+    `<button type="button" class="btn btn-ghost btn-sm" data-open="${x.id}" data-fk="ao-${x.id}">Open booking</button>`));
+  if (address) todo.push(card("task-do", "Add the exact address",
+    reminders ? `${reminders} ${reminders === 1 ? "reminder waits" : "reminders wait"} for it` : `${seatsWord(b.confirmedSeats)} confirmed`,
+    `<button type="button" class="btn btn-ghost btn-sm" data-fix="address" data-fk="fix-address">Edit dinner details</button>`));
+  const pending = waiting.map((x) => card("task-wait", "Refund pending", who(x),
+    `<button type="button" class="link" data-open="${x.id}" data-fk="ao-${x.id}">View booking</button>`));
+  if (!todo.length && !pending.length) return `<p class="empty">Nothing to handle for this dinner.</p>`;
+  return `${todo.length ? `<h2 class="label task-group">Needs you <span class="count">${todo.length}</span></h2><ul class="tasks">${todo.join("")}</ul>`
+      : `<p class="empty">Nothing needs you right now.</p>`}
+    ${pending.length ? `<h2 class="label task-group">In progress <span class="count count-off">${pending.length}</span></h2>
+      <p class="fine">These clear by themselves when the refund completes.${preview ? " Refunds don’t run on this preview." : ""}</p><ul class="tasks">${pending.join("")}</ul>` : ""}`;
 }
 
 // ---------- Dinner cash (Ticket 11) ----------
-// Below the bookings list: captured sales, completed refunds, expenses and the balance, all computed by the server from
-// Neon. The host adds, corrects and removes expense lines here; every save answers with the fresh summary.
+// Captured sales, completed refunds, expenses and the balance, all computed by the server from Neon. The host adds,
+// corrects and removes expense lines here; every save answers with the fresh summary.
 // Ordering: refreshes and saves can answer out of order. Each summary carries cashVersion (bumped by every expense
 // write), and each request a start number, so a summary older than the one shown (lower version, or the same version
 // from an earlier request) is ignored. Unsaved edits live in `cashDrafts` per row, so a redraw after another row's save
@@ -451,17 +591,18 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const aedInput = (fils) => (fils % 100 ? (fils / 100).toFixed(2) : String(fils / 100));
 
 function drawCash(loading, error) {
+  if (viewName() !== "cash") return; // drawn when its view opens
   const el = $("#cash-body");
   // Keep the caret where the host is typing: the redraw replaces the inputs.
   const a = document.activeElement, af = a?.closest?.("#cash-body form");
   const focus = af && a.name ? { eid: af.dataset.expense, name: a.name, start: a.selectionStart, end: a.selectionEnd } : null;
-  if (!selected()) { el.innerHTML = ""; return; }
+  if (!selected()) { el.innerHTML = `<p class="fine">Save the new dinner first. Its cash summary appears here.</p>`; return; }
   if (error) {
-    el.innerHTML = `<h2 class="label">Dinner cash</h2><p class="form-error" role="alert">Dinner cash couldn’t be loaded (${esc(error)}).</p>
+    el.innerHTML = `<p class="form-error" role="alert">Dinner cash couldn’t be loaded (${esc(error)}).</p>
       <button type="button" class="btn btn-ghost" data-retry-cash>Try again</button>`;
     return;
   }
-  if (!cash) { el.innerHTML = `<h2 class="label">Dinner cash</h2><p class="muted" role="status">${loading ?? "Loading dinner cash…"}</p>`; return; }
+  if (!cash || cash.dinnerId !== selectedId) { el.innerHTML = `<p class="muted" role="status">${loading ?? "Loading dinner cash…"}</p>`; return; }
   const c = cash, l = c.live, t = c.test;
   const booked = c.bookedPrices.filter((p) => p.unitPriceFils !== c.priceFils);
   const notDeducted = [
@@ -494,24 +635,27 @@ function drawCash(loading, error) {
   };
   const n = row(undefined);
   el.innerHTML = `
-    <div class="list-head"><h2 class="label" id="cash-h" tabindex="-1">Dinner cash</h2>
-      <p class="fine">A dinner summary from recorded payments, refunds and your expenses. It is not a Ziina payout: Ziina fees and payout timing aren’t included.</p></div>
-    <dl class="cash-sum" aria-labelledby="cash-h">
-      <div><dt>Price per seat</dt><dd>${money(c.priceFils)}${booked.length ? `<small>Booked at ${booked.map((p) => `${money(p.unitPriceFils)} (${count(p.seats, "seat", "seats")})`).join(", ")}</small>` : ""}</dd></div>
-      <div><dt>Captured sales</dt><dd>${money(l.capturedFils)}<small>${count(l.payments, "payment", "payments")}</small></dd></div>
-      <div><dt>Completed refunds</dt><dd>${money(-l.refunds.completed.fils)}<small>${count(l.refunds.completed.count, "refund", "refunds")}</small></dd></div>
-      <div><dt>Expenses</dt><dd>${money(-l.expensesFils)}<small>${count(c.expenses.length, "line", "lines")}</small></dd></div>
-      <div class="cash-total"><dt>Dinner balance</dt><dd>${money(l.balanceFils)}</dd></div>
-    </dl>
-    ${notDeducted.length ? `<p class="cash-note">Not deducted yet: ${notDeducted.join("; ")}. Only completed refunds are deducted.</p>` : ""}
-    ${testLine}
-    <h3 class="label cash-sub">Expenses</h3>
-    ${c.expenses.length ? c.expenses.map(line).join("") : `<p class="fine">No expenses recorded for this dinner yet.</p>`}
-    <form class="cash-line cash-add" id="cash-add" novalidate>
-      <label class="field">New expense<input name="description" value="${esc(n.desc)}" maxlength="120" placeholder="e.g. Produce, Al Aweer market" required></label>
-      <label class="field cash-amt">AED<input name="amount" value="${esc(n.amt)}" inputmode="decimal" placeholder="0.00" required></label>
-      <button class="btn btn-ghost"${n.busy ? " disabled" : ""}>${n.busy ? "Adding…" : "Add expense"}</button>
-      <p class="form-error" role="alert">${esc(n.error)}</p></form>`;
+    <div class="cash-col">
+      <dl class="cash-sum" aria-label="Summary">
+        <div><dt>Price per seat</dt><dd>${money(c.priceFils)}${booked.length ? `<small>Booked at ${booked.map((p) => `${money(p.unitPriceFils)} (${count(p.seats, "seat", "seats")})`).join(", ")}</small>` : ""}</dd></div>
+        <div><dt>Captured sales</dt><dd>${money(l.capturedFils)}<small>${count(l.payments, "payment", "payments")}</small></dd></div>
+        <div><dt>Completed refunds</dt><dd>${money(-l.refunds.completed.fils)}${l.refunds.completed.count ? `<small>${count(l.refunds.completed.count, "refund", "refunds")}</small>` : ""}</dd></div>
+        <div><dt>Expenses</dt><dd>${money(-l.expensesFils)}${c.expenses.length ? `<small>${count(c.expenses.length, "line", "lines")}</small>` : ""}</dd></div>
+        <div class="cash-total"><dt>Dinner balance</dt><dd>${money(l.balanceFils)}</dd></div>
+      </dl>
+      ${notDeducted.length ? `<p class="cash-note">Not deducted yet: ${notDeducted.join("; ")}. Only completed refunds are deducted.</p>` : ""}
+      ${testLine}
+      <p class="fine">From recorded payments, refunds and your expenses. It is not a Ziina payout: Ziina fees and payout timing aren’t included.</p>
+    </div>
+    <div class="cash-col">
+      <h2 class="label">Expenses</h2>
+      ${c.expenses.length ? c.expenses.map(line).join("") : `<p class="fine">No expenses recorded for this dinner yet.</p>`}
+      <form class="cash-line cash-add" id="cash-add" novalidate>
+        <label class="field">New expense<input name="description" value="${esc(n.desc)}" maxlength="120" placeholder="e.g. Produce, Al Aweer market" required></label>
+        <label class="field cash-amt">AED<input name="amount" value="${esc(n.amt)}" inputmode="decimal" placeholder="0.00" required></label>
+        <button class="btn btn-ghost"${n.busy ? " disabled" : ""}>${n.busy ? "Adding…" : "Add expense"}</button>
+        <p class="form-error" role="alert">${esc(n.error)}</p></form>
+    </div>`;
   if (focus) {
     const form = focus.eid ? el.querySelector(`form[data-expense="${focus.eid}"]`) : $("#cash-add");
     const input = form?.elements[focus.name];
@@ -596,20 +740,25 @@ function feedbackItem(x, withName = false) {
 }
 function noShowHtml(x) {
   if (!x.canMarkNoShow) return "";
-  return `<p class="noshow"><button type="button" class="link" data-noshow="${x.id}" data-mark="${!x.noShow}">${x.noShow ? "Undo no-show" : "Mark as no-show"}</button>
+  return `<p class="noshow"><button type="button" class="link" data-noshow="${x.id}" data-mark="${!x.noShow}" data-fk="ns-${x.id}">${x.noShow ? "Undo no-show" : "Mark as no-show"}</button>
     <span class="fine">${x.noShow ? "Nobody from this booking came, so no feedback email is sent." : "Only if nobody from this booking came. It stops the feedback email; booking, payment and seats stay as they are."}</span></p>`;
 }
-function feedbackSection(b) {
+function feedbackHtml(b) {
   const got = b.bookings.filter((x) => x.feedback);
   const sent = b.bookings.filter((x) => x.feedbackEmail === "sent").length;
   const noShows = b.bookings.filter((x) => x.noShow).length;
   const avg = got.length ? (got.reduce((n, x) => n + x.feedback.rating, 0) / got.length).toFixed(1) : null;
   const quotable = got.filter((x) => x.feedback.quoteOk).length;
+  const d = selected();
   return `<section class="fb" aria-labelledby="fb-h">
-    <div class="list-head"><h2 class="label" id="fb-h" tabindex="-1">Feedback <span class="count">${got.length}</span></h2>
+    <div class="list-head"><h2 class="label" id="fb-h">Responses <span class="count">${got.length}</span></h2>
       <p class="fine">${[sent && `${sent} ${sent === 1 ? "survey email" : "survey emails"} sent`, avg && `average ${avg} of 5`,
         got.length && `${quotable} may be quoted`, noShows && `${noShows} ${noShows === 1 ? "no-show" : "no-shows"} (no email)`].filter(Boolean).join(" · ")}</p></div>
-    ${got.length ? got.map((x) => feedbackItem(x, true)).join("") : `<p class="fine">No responses yet. Survey emails go to each booker the morning after dinner; responses appear here.</p>`}
+    ${got.length ? got.map((x) => feedbackItem(x, true)).join("")
+      : `<p class="empty">No responses yet. ${d && !past(d) ? "This dinner hasn’t happened yet. " : ""}${preview
+        ? "Survey emails are switched off on this preview."
+        : "Survey emails go to each booker the morning after dinner; responses appear here."}</p>`}
+    <p class="fine">Mark a no-show from the booking in Bookings, after the dinner has started.</p>
   </section>`;
 }
 document.addEventListener("click", async (e) => {
@@ -621,11 +770,9 @@ document.addEventListener("click", async (e) => {
   try {
     await api(`/api/admin/dinners/${dinnerId}/bookings/${id}/no-show`, { method: "POST", body: JSON.stringify({ noShow: mark }) });
     if (dinnerId !== selectedId) return;
-    // Read after the write so an older refresh or another no-show response cannot restore stale rows.
-    await loadBookings({ refreshCash: false });
-    if (dinnerId !== selectedId) return;
-    const el = $(`#b-${id}`);
-    if (el) { el.open = true; el.querySelector("[data-noshow]")?.focus(); }
+    // Read after the write so an older refresh or another no-show response cannot restore stale rows. The row stays
+    // open and its button keeps focus (drawBookings).
+    await loadBookings();
   } catch (err) {
     if (err.status === 401) return start();
     e.target.disabled = false;
@@ -633,40 +780,29 @@ document.addEventListener("click", async (e) => {
   }
 });
 
-// Open a booking from the attention list without leaving the view (hash links would change the view).
-document.addEventListener("click", (e) => {
-  const id = e.target.dataset?.open;
-  if (!id) return;
-  e.preventDefault();
-  const el = $(`#b-${id}`);
-  el.open = true;
-  el.scrollIntoView({ block: "start" });
-  el.querySelector("summary").focus({ preventScroll: true });
-});
-
 function kitchenHtml(b) {
   const confirmed = b.bookings.filter((x) => x.booking === "confirmed");
-  const guests = confirmed.flatMap((x) => x.guests.map((g) => ({ ...g, booker: x.booker.name })));
+  // An "Other" diet shows its note in the diet; the Notes column appears only when someone has another note.
+  const guests = confirmed.flatMap((x) => x.guests.map((g, i) => ({ ...g, party: i === 0, note: g.diet === OTHER_DIET ? "" : g.notes })));
+  const notes = guests.some((g) => g.note);
   const seats = confirmed.reduce((n, x) => n + x.seats, 0);
   const tally = (list) => Object.entries(list.reduce((m, k) => (m[k] = (m[k] ?? 0) + 1, m), {})).sort((a, c) => c[1] - a[1]);
   const allergies = tally(guests.flatMap((g) => g.allergies));
   const diets = tally(guests.map((g) => (g.diet === OTHER_DIET ? "Other (see notes)" : g.diet)).filter((x) => x !== "No restriction"));
-  const chips = (t, empty) => t.length ? t.map(([k, n]) => `<li><strong>${n}</strong> ${esc(k)}</li>`).join("") : `<li class="muted">${empty}</li>`;
+  const chips = (t, empty) => t.length ? t.map(([k, n]) => `<li><strong>${n}</strong> ${esc(k)}</li>`).join("") : `<li class="tally-none">${empty}</li>`;
   return `
-    <div class="stats stats-3">
-      <div class="stat"><p class="stat-k">Covers</p><p class="stat-v"><strong>${seats}</strong> confirmed</p>
-        <p class="fine">${b.heldSeats ? `${b.heldSeats} more on hold, not included until paid` : "No seats on hold"}</p></div>
-      <div class="stat"><p class="stat-k">Allergies</p><ul class="tally">${chips(allergies, "None declared")}</ul></div>
-      <div class="stat"><p class="stat-k">Dietary preferences</p><ul class="tally">${chips(diets, "No restrictions")}</ul></div>
-    </div>
+    <dl class="brief">
+      <div><dt>Covers</dt><dd><strong>${seats}</strong> confirmed${b.heldSeats ? ` <span class="muted">· ${b.heldSeats} on hold not counted</span>` : ""}</dd></div>
+      <div><dt>Allergies</dt><dd><ul class="tally">${chips(allergies, "None declared")}</ul></dd></div>
+      <div><dt>Diets</dt><dd><ul class="tally">${chips(diets, "No restrictions")}</ul></dd></div>
+    </dl>
     ${guests.length < seats ? `<p class="fine">${seats - guests.length} confirmed ${seats - guests.length === 1 ? "seat has" : "seats have"} no guest details.</p>` : ""}
     ${guests.length ? `<table class="guests kitchen">
-      <thead><tr><th scope="col">Guest</th><th scope="col">Allergies</th><th scope="col">Dietary preference</th><th scope="col">Notes</th><th scope="col">Booked by</th></tr></thead>
-      <tbody>${guests.map((g) => `<tr class="${g.allergies.length ? "has-allergy" : ""}">
+      <thead><tr><th scope="col">Guest</th><th scope="col">Allergies</th><th scope="col">Dietary preference</th>${notes ? `<th scope="col">Notes</th>` : ""}</tr></thead>
+      <tbody>${guests.map((g) => `<tr class="${[g.allergies.length && "has-allergy", g.party && "party"].filter(Boolean).join(" ")}">
         <td data-l="Guest"><strong>${esc(g.name)}</strong></td><td data-l="Allergies">${allergyList(g)}</td>
-        <td data-l="Diet">${dietCell(g)}</td><td data-l="Notes">${esc(g.notes) || `<span class="muted">—</span>`}</td>
-        <td data-l="Booked by">${esc(g.booker)}</td></tr>`).join("")}</tbody>
-    </table>` : `<p class="fine">No confirmed guests yet.</p>`}`;
+        <td data-l="Diet">${dietCell(g)}</td>${notes ? `<td data-l="Notes"${g.note ? "" : ` class="k-none"`}>${esc(g.note) || `<span class="muted">—</span>`}</td>` : ""}</tr>`).join("")}</tbody>
+    </table>` : `<p class="empty">No confirmed guests yet. The kitchen brief lists confirmed guests only.</p>`}`;
 }
 
 // ---- Menu (Ticket 05): rows and the confirmed flag for the selected dinner, saved together ----
@@ -686,7 +822,7 @@ function renderMenu(d) {
 
 function menuLabelNote() {
   const d = dinners.find((x) => x.id === menuDraft.dinnerId);
-  $("#menu-for").textContent = `For ${dubai.date(d.startsAt)}. The homepage shows it as “${menuDraft.confirmed ? "The menu" : "Sample menu"}”${d.status === "published" ? "" : " once the dinner is published"}.`;
+  $("#menu-for").textContent = `The homepage shows it as “${menuDraft.confirmed ? "The menu" : "Sample menu"}”${d.status === "published" ? "" : " once the dinner is published"}.`;
 }
 
 function drawMenuRows() {
@@ -775,14 +911,18 @@ const thumb = (file) => `${libFor(file).path}-480.webp`; // photos with people l
 
 async function loadAlbum() {
   $("#album-load").hidden = true;
-  $("#album-form").hidden = false;
+  $("#album-form").hidden = !album;
+  $("#album-loading").hidden = !!album;
   try {
     applyAlbum(await api("/api/admin/album"));
+    $("#album-form").hidden = false;
   } catch (err) {
     if (err.status === 401) return start();
     $("#album-form").hidden = true;
     $("#album-load").hidden = false;
     $("#album-load-msg").textContent = `The photo album couldn’t be loaded (${err.message}). Dinner editing still works.`;
+  } finally {
+    $("#album-loading").hidden = true;
   }
 }
 $("#album-retry").onclick = loadAlbum;

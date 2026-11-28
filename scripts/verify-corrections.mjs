@@ -74,6 +74,30 @@ try {
   assert.deepEqual((await get("/api/admin/bookings?ref=AB-00000000", "host")).body, [], "an unknown reference finds nothing");
   console.log(`✓ host lookup: ${ref} (any case, with or without AB-) finds the booking and its dinner; sign-in and host account required`);
 
+  // Admin redesign: a lookup says whether the booking is in its dinner's list, by the same rule as the list, so the
+  // dashboard never offers to open a booking it can't show. Expired and released holds are found but not listed.
+  const [expired] = await sql.query(`insert into bookings (dinner_id, seats, unit_price_fils, status, hold_expires_at, token_hash)
+    values ($1, 1, 25000, 'held', now() - interval '1 hour', 'verify-12c-3') returning id`, [dinnerId]);
+  const [released] = await sql.query(`insert into bookings (dinner_id, seats, unit_price_fils, status, hold_expires_at, token_hash)
+    values ($1, 1, 25000, 'released', now() - interval '1 hour', 'verify-12c-4') returning id`, [dinnerId]);
+  // A released hold whose payment arrived late: paid, owed back, and in the list so the host can open it.
+  const [latePaid] = await sql.query(`insert into bookings (dinner_id, seats, unit_price_fils, status, hold_expires_at, token_hash, booker_name)
+    values ($1, 2, 25000, 'released', now() - interval '1 hour', 'verify-12c-5', 'Late Payer') returning id`, [dinnerId]);
+  await sql.query(`insert into payments (booking_id, amount_fils, test, status, resolution, note)
+    values ($1, 50000, true, 'completed', 'refund_needed', 'Hold was released before payment')`, [latePaid.id]);
+  const rows = (await get(`/api/admin/dinners/${dinnerId}/bookings`, "host")).body.bookings;
+  const listed = new Set(rows.map((x) => x.id));
+  for (const [b, status, payment] of [[kept, "confirmed", "none"], [gone, "cancelled", "none"], [expired, "expired", "none"],
+    [released, "released", "none"], [latePaid, "released", "refund_needed"]]) {
+    const [hit] = (await get(`/api/admin/bookings?ref=${b.id.slice(0, 8)}`, "host")).body;
+    assert.equal(hit.status, status, b.id);
+    assert.equal(hit.payment, payment, `${status}: payment outcome comes from the payments, not the hold`);
+    assert.equal(hit.listed, listed.has(b.id), `${status}: listed matches the dinner's booking list`);
+    if (hit.listed) assert.equal(hit.payment, rows.find((x) => x.id === b.id).payment, `${status}: lookup and list agree on payment`);
+  }
+  assert.deepEqual([listed.has(expired.id), listed.has(released.id), listed.has(latePaid.id), listed.has(kept.id)], [false, false, true, true]);
+  console.log("✓ host lookup: a released hold paid late reads refund needed and can be opened; an unpaid expired hold reads unpaid and isn't listed");
+
   const list = (await get(`/api/admin/dinners/${dinnerId}/bookings`, "host")).body.bookings;
   const k = list.find((x) => x.id === kept.id), c = list.find((x) => x.id === gone.id);
   assert.equal(k.reference, ref, "admin shows the same reference the guest is given");
@@ -84,6 +108,7 @@ try {
   console.log("✓ admin: references match the guest's AB-… form; a cancellation with no refund record says so (3 seats released, no “null”)");
 } finally {
   if (dinnerId) {
+    await sql.query("delete from payments where booking_id in (select id from bookings where dinner_id = $1)", [dinnerId]);
     await sql.query("delete from bookings where dinner_id = $1", [dinnerId]);
     await sql.query("delete from dinners where id = $1", [dinnerId]);
   }

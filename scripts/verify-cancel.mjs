@@ -228,6 +228,14 @@ try {
   assert.equal(H.confirmedSeats, 1);
   assert.deepEqual([hA.booking, hA.payment, hA.cancellation.by, hA.cancellation.seatsReleased, hA.booker.name], ["cancelled", "refund_pending", "buyer", 2, "Ana"]);
   assert.match(hA.attention, /^Cancelled by the guest; 2 seats released\. The simulated refund is pending\.$/);
+  assert.deepEqual([hA.needsAction, hA.cancellation.refund.needsReview], [false, false], "an ordinary pending refund is waited for, not acted on");
+  // The same pending cancellation refund with an extra payment still owed: the extra refund needs the host now.
+  const [extraPay] = await sql.query(`insert into payments (booking_id, amount_fils, test, status, resolution, note)
+    values ($1, 52000, true, 'completed', 'refund_needed', 'Booking was already paid by another payment') returning id`, [a]);
+  const hAx = (await hostView(main)).bookings.find((x) => x.id === a);
+  assert.deepEqual([hAx.payment, hAx.refundsNeeded, hAx.needsAction, hAx.cancellation.refund.needsReview], ["refund_pending", 1, true, false],
+    "an extra payment to refund stays actionable while the cancellation refund is pending");
+  await sql.query("delete from payments where id = $1", [extraPay.id]);
   await waitFor(() => hostEmails(a).length > 0, "the host email (sent after the response)");
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal(hostEmails(a).length, 1, "one host email for 6 submissions");
@@ -382,6 +390,7 @@ try {
   const z4View = (await hostView(z4Dinner)).bookings[0];
   assert.equal(z4View.payment, "refund_pending");
   assert.match(z4View.attention, /The refund needs review: ziina gave no clear answer/);
+  assert.deepEqual([z4View.cancellation.refund.needsReview, z4View.needsAction], [true, true], "a flagged pending refund needs the host");
   // Ziina keeps the refund under its own id: it is tracked by that id and flagged until it completes.
   zMode = "otherId";
   await cancel(sign(z5));
