@@ -18,7 +18,7 @@
   // Re-checks unresolved Ziina payments (closed tabs, missed webhooks) and sends due emails. See scheduled() in src/worker.js.
   "triggers": { "crons": ["*/30 * * * *"] },
   // Private dinner photo album (images and records in Neon): on for local development and checks. Named environments
-  // don't inherit vars; the preview and production set it to "false" until the owner approves turning it on there.
+  // don't inherit vars: the preview has it on (owner approved, 1 Dec 2026); production keeps "false" until approved.
   "vars": { "PHOTO_ALBUM": "true" },
   "dev": { "port": 8787 },
 
@@ -29,7 +29,7 @@
     //   npm run preflight -- --env preview          and   npm run preview:audit -- --db <VAR>
     "preview": {
       "name": "aabali-preview",
-      "vars": { "PUBLIC_PREVIEW": "true", "ZIINA_TEST": "false", "ZIINA_REFUNDS": "false", "PHOTO_ALBUM": "false" },
+      "vars": { "PUBLIC_PREVIEW": "true", "ZIINA_TEST": "false", "ZIINA_REFUNDS": "false", "PHOTO_ALBUM": "true" },
       "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1202", "simple": { "limit": 5, "period": 60 } }],
       "triggers": { "crons": [] },
       "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL"] }

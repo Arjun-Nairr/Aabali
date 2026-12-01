@@ -1587,7 +1587,7 @@ async function servePhoto(req, env, url) {
 // eligibility and the dinner, so a link only ever reaches its own dinner's album. Guests see approved photos only (their
 // own submission shows as a status, without the image); the host sees everything.
 // Images and records are both in Neon (guest_photos.data, compressed by the page to at most 512 KB). PHOTO_ALBUM
-// ("true") turns the album on; without it (the preview and production until the owner approves) the album is off: no
+// ("true") turns the album on (local development and the preview); without it (production until approved) it is off: no
 // guest page, no email link, no cleanup, and the host's Photo album area works without touching guest_photos.
 const albumOn = (env) => env.PHOTO_ALBUM === "true";
 const ALBUM_SHOWN = 30;                     // approved photos shown per dinner
