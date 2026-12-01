@@ -2,7 +2,7 @@
 // the album link only when one is given; image types are read from their bytes; deployed bundles carry no R2 or test
 // code; the scheduled job cleans up only where the album is on, touching only guest_photos (scoped to fixture dinners
 // when asked); the deployed Worker always uses the site-wide storage pool, even with the checks' variables set, while
-// the checks' own entry scopes it; and the Worker as the preview runs it (PHOTO_ALBUM "false") keeps the album off and
+// the checks' own entry scopes it; and the Worker with PHOTO_ALBUM "false" (as production runs it) keeps the album off and
 // the host's photo library working, whatever shape the table has.
 // Read-only against the dev database. Usage: npm run verify:album-off
 import assert from "node:assert/strict";
@@ -30,9 +30,9 @@ const auth = createServer((req, res) => {
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(who ? { user: { id: `verify-${who}`, email: `${who}@example.test` }, session: {} } : null));
 }).listen(8769, "127.0.0.1");
-// The preview environment: PHOTO_ALBUM unset (named environments don't inherit the local "true").
+// The preview environment with the album switched off, as production has it (the preview itself has it on).
 const worker = spawn("npx", ["wrangler", "dev", "--env", "preview", "--port", String(PORT), "--ip", "127.0.0.1",
-  "--var", "NEON_AUTH_URL:http://127.0.0.1:8769", "--var", "HOST_USER_IDS:verify-host"], { shell: true, stdio: "ignore" });
+  "--var", "NEON_AUTH_URL:http://127.0.0.1:8769", "--var", "HOST_USER_IDS:verify-host", "--var", "PHOTO_ALBUM:false"], { shell: true, stdio: "ignore" });
 const get = async (path, who) => {
   const r = await fetch(BASE + path, { headers: who ? { cookie: `fake=${who}` } : {} });
   return { status: r.status, body: await r.json().catch(() => null) };
@@ -147,7 +147,7 @@ try {
   console.log(`✓ storage pool (stand-in database): the deployed Worker, with every test variable set, ran all ${deployed.pool.length} pool queries site-wide and checked uploads against 100 MB; only the checks' own entry used a fixture pool (scope and cap), and only for a registered fixture dinner (an unregistered booking was refused after one lookup)`);
 
   for (let i = 0; i < 90; i++) { if (await fetch(`${BASE}/api/config`).then((r) => r.ok).catch(() => false)) break; await new Promise((r) => setTimeout(r, 1000)); }
-  // 4. Album off on the preview (PHOTO_ALBUM unset), whatever shape the table has.
+  // 4. Album off (PHOTO_ALBUM "false", as on production), whatever shape the table has.
   assert.equal((await get("/api/photo-album")).status, 503);
   const list = await get("/api/admin/guest-photos", "host");
   assert.deepEqual([list.status, list.body.enabled, list.body.photos, list.body.dinners], [200, false, [], []]);
@@ -156,7 +156,7 @@ try {
   const lib = await get("/api/admin/album", "host");
   assert.ok(lib.status === 200 && lib.body.library.length > 0, "the host's photo library loads");
   assert.equal((await fetch(`${BASE}/album`)).status, 200, "the page itself is static");
-  console.log(`✓ with the album off (as on the preview), with the guest_photos table ${table ? "present" : "absent"}: the guest album answers 503, the host's guest photo list is empty and marked off, and the existing photo library loads`);
+  console.log(`✓ with the album off (as on production), with the guest_photos table ${table ? "present" : "absent"}: the guest album answers 503, the host's guest photo list is empty and marked off, and the existing photo library loads`);
   ok = true;
 } catch (e) {
   console.error(`✗ ${e.message}`);
