@@ -159,7 +159,12 @@ try {
     assert.ok(m.body.text.includes(part), `text includes ${part}`);
   assert.ok(m.body.html.includes(`href="${link}"`) && m.body.html.includes(">Share your feedback</a>"));
   assert.ok(!m.body.text.includes(sign(ann, "manage")), "not the Manage Booking link");
-  console.log("✓ the email goes to the original buyer with the reference, the dinner in Dubai time and the private survey link");
+  // Photo album: a second, separate link (local dev has PHOTO_ALBUM on), signed for its own purpose.
+  const albumLink = `${BASE}/album#${sign(ann, "album")}`;
+  assert.ok(m.body.text.includes(`View or upload photos: ${albumLink}`), "text has the album link");
+  assert.ok(m.body.html.includes(`href="${albumLink}"`) && m.body.html.includes(">View or upload photos</a>"), "html has the album button");
+  assert.notEqual(sign(ann, "album"), sign(ann, "feedback"));
+  console.log("✓ the email goes to the original buyer with the reference, the dinner in Dubai time, the private survey link and a separate photo album link");
 
   // 4. Loss of eligibility before the send, and a dinner becoming due.
   await sql.query("update bookings set status = 'cancelled', cancelled_at = now(), cancelled_by = 'buyer' where id = $1", [fay]);

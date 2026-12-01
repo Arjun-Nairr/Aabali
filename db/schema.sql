@@ -207,3 +207,6 @@ alter table dinners add column if not exists address text;
 update dinners set address = venue, venue = btrim(split_part(venue, ',', 1)) where address is null;
 alter table dinners alter column address set default '';
 alter table dinners alter column address set not null;
+
+
+-- The private dinner photo album tables are in db/album.sql (applied on its own: npm run db:setup -- --album).

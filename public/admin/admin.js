@@ -1,7 +1,8 @@
 // Host dashboard. Auth goes through /api/auth/* (proxied to Neon Auth); dinners, bookings, cash, menus and the album
 // through /api/admin/*. Views are hash routes (#bookings, #kitchen, #cash, #feedback, #details, #menu, #album); the
 // selected dinner is shared by every dinner view. Each view loads only its own data when it opens: Bookings, Kitchen
-// and Feedback share the dinner's bookings, Dinner cash loads the cash summary, the album loads on its first visit.
+// and Feedback share the dinner's bookings, Dinner cash loads the cash summary, the album loads on its first visit
+// (guest photos on every visit).
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -122,7 +123,7 @@ window.addEventListener("hashchange", () => { if (!$("#dash").hidden) showView()
 function loadView(v = viewName()) {
   if (BOOKING_VIEWS.includes(v)) { drawBookings(); loadBookings(); }
   else if (v === "cash") { drawCash(); loadCash(); }
-  else if (v === "album" && !album) loadAlbum();
+  else if (v === "album") { if (!album) loadAlbum(); loadGuestPhotos(); }
   if (!BOOKING_VIEWS.includes(v) && selectedId && bookings?.dinnerId !== selectedId) loadBookings();
 }
 for (const b of $$("[data-refresh]")) b.onclick = () => loadView();
@@ -1034,5 +1035,131 @@ $("#album-form").addEventListener("submit", async (e) => {
   }
 });
 $("#album-reload").onclick = async () => { $("#album-error").textContent = ""; $("#album-reload").hidden = true; await loadAlbum(); $("#album-rows input, #library button")?.focus(); };
+
+// ---- Guest photos (private dinner photo album) ----
+// One library of guest uploads from every dinner, filtered by dinner and status. The supplied photography is the
+// "Supplied photos" filter: shown read-only here with its existing permissions, and edited in Homepage album below.
+let gp = null; // last /api/admin/guest-photos answer
+const GP_STATUS = { pending: "Awaiting review", approved: "In the album", rejected: "Not added", removed: "Taken out of the album" };
+const gpDinner = (id) => gp?.dinners.find((d) => d.id === id);
+const gpLabel = (d) => `${dateLabel(d)} · ${d.venue || "No venue"}`;
+
+// Each list request is numbered; an answer is used only if no newer request has started since (a slow answer for an
+// earlier dinner never replaces the dinner now chosen). Nothing on screen is actionable while a list loads: choosing
+// another dinner clears the previous one's photos at once; a refresh after a moderation action (keepMessage) leaves
+// them visible but inert, and keeps that action's result on screen. A failed load leaves no photos behind.
+let gpRequest = 0;
+const gpClear = (summary = "") => { gp = null; $("#gp-list").innerHTML = ""; $("#gp-summary").textContent = summary; };
+async function loadGuestPhotos({ keepMessage = false } = {}) {
+  const dinner = $("#gp-dinner").value, mine = ++gpRequest;
+  $("#gp-list").inert = true;
+  if (!keepMessage) { $("#gp-error").textContent = ""; gpClear("Loading guest photos…"); }
+  if (dinner === "supplied") return drawSupplied(mine);
+  try {
+    const out = await api(`/api/admin/guest-photos${dinner ? `?dinner=${encodeURIComponent(dinner)}` : ""}`);
+    if (mine !== gpRequest) return;
+    gp = out;
+    drawGuestPhotos();
+    $("#gp-list").inert = false;
+  } catch (err) {
+    if (mine !== gpRequest) return;
+    if (err.status === 401) return start();
+    gpClear();
+    $("#gp-list").inert = false;
+    const note = `Guest photos couldn’t be loaded (${err.message}). Choose the dinner again to retry.`;
+    $("#gp-error").textContent = keepMessage && $("#gp-error").textContent ? `${$("#gp-error").textContent} ${note}` : note;
+  }
+}
+$("#gp-dinner").onchange = () => loadGuestPhotos();
+$("#gp-status").onchange = () => ($("#gp-dinner").value === "supplied" ? drawSupplied() : gp && drawGuestPhotos());
+
+function drawDinnerFilter() {
+  const sel = $("#gp-dinner"), keep = sel.value;
+  sel.innerHTML = `<option value="">All dinners</option>${(gp?.dinners ?? []).map((d) =>
+    `<option value="${d.id}">${esc(gpLabel(d))}${d.pending ? ` · ${d.pending} awaiting` : ""}</option>`).join("")}<option value="supplied">Supplied photos</option>`;
+  sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+}
+
+function drawGuestPhotos() {
+  drawDinnerFilter();
+  $("#gp-status").disabled = false;
+  const dinnerId = $("#gp-dinner").value, status = $("#gp-status").value, d = gpDinner(dinnerId), L = gp.limits;
+  const photos = gp.photos.filter((p) => !status || p.status === status);
+  $("#gp-status").disabled = !gp.enabled;
+  // Album numbers: approved photos of each dinner in the order they were approved.
+  const approvedOf = (id) => gp.photos.filter((p) => p.dinnerId === id && p.status === "approved").sort((a, b) => a.reviewedAt.localeCompare(b.reviewedAt));
+  const number = (p) => approvedOf(p.dinnerId).indexOf(p) + 1;
+  $("#gp-summary").textContent = !gp.enabled ? "Guest photo uploads are off on this site. Supplied photos are under the Dinner filter, and Homepage album below works as before."
+    : `${d ? `${d.pending} awaiting review · ${d.approved} of ${L.shown} in the album · one photo per booking · uploads ${new Date(d.uploadsClose) > new Date() ? "open until the end of" : "ended after"} ${dateLabel({ startsAt: new Date(Date.parse(d.uploadsClose) - 1).toISOString() })}`
+      : `${gp.dinners.reduce((n, x) => n + x.pending, 0)} awaiting review across all dinners`} · photos are deleted ${L.photoDays} days after upload · ${(gp.storageUsed / 1048576).toFixed(1)} of ${L.storageCap / 1048576} MB used across the site.`;
+  $("#gp-list").innerHTML = photos.map((p) => {
+    const dn = gpDinner(p.dinnerId), full = (dn?.approved ?? 0) >= L.shown, canAdd = p.status !== "approved";
+    const swap = canAdd && full ? `<label class="field gp-swap">This album shows ${L.shown} photos. Swap one out:
+        <select data-swap="${p.id}">${approvedOf(p.dinnerId).map((a, i) => `<option value="${a.id}">Photo ${i + 1}</option>`).join("")}</select></label>
+        <button type="button" class="btn btn-ghost" data-act="approve" data-id="${p.id}">Swap in</button>` : "";
+    const actions = p.status === "pending" ? `${swap || `<button type="button" class="btn btn-ghost" data-act="approve" data-id="${p.id}">Approve</button>`}
+          <button type="button" class="link" data-act="reject" data-id="${p.id}">Don’t add</button>`
+      : p.status === "approved" ? `<button type="button" class="link" data-act="remove" data-id="${p.id}">Take out of the album</button>`
+      : swap || `<button type="button" class="link" data-act="approve" data-id="${p.id}">Add to the album</button>`;
+    return `<li class="gp-card">
+      <a href="/api/admin/guest-photos/${p.id}/image" target="_blank" rel="noopener"><img src="/api/admin/guest-photos/${p.id}/image" loading="lazy" alt="Guest photo from ${esc(dn ? gpLabel(dn) : "a dinner")}"></a>
+      <div>
+        <p class="album-status ${p.status === "approved" ? "is-public" : p.status === "pending" ? "" : "is-hidden"}">${GP_STATUS[p.status]}${p.status === "approved" ? ` · photo ${number(p)}` : ""}</p>
+        <p class="fine">${dinnerId ? "" : `${esc(dn ? gpLabel(dn) : "")} · `}${esc(p.reference)} · added ${esc(dateLabel({ startsAt: p.uploadedAt }))} · deleted after ${esc(dateLabel({ startsAt: p.expiresAt }))} · ${Math.round(p.bytes / 1024)} KB</p>
+        <div class="gp-actions">${actions}</div>
+        <p class="fine">${p.publicOk ? "The guest allowed public use." : "Private album only: the guest didn’t allow public use."}
+          ${p.publicOk ? `<button type="button" class="link" data-act="withdraw" data-id="${p.id}">Record that they withdrew it</button>` : ""}</p>
+        <label class="check"><input type="checkbox" data-perm="peopleCleared" data-id="${p.id}" ${p.peopleCleared ? "checked" : ""}> Recognisable people in it agreed to public use</label>
+        <label class="check"><input type="checkbox" data-perm="publicSelected" data-id="${p.id}" ${p.publicSelected ? "checked" : ""} ${p.publicOk && p.peopleCleared ? "" : "disabled"}> Selected for future public use</label>
+      </div>
+    </li>`;
+  }).join("") || (gp.enabled ? `<li class="fine">${gp.photos.length ? "No photos with this status." : "No guest photos yet. They appear here when guests use their album link."}</li>` : "");
+}
+
+// An action's result belongs to the list it was taken on. If the host has since chosen another dinner (any newer list
+// request), the answer changes nothing on screen: not the list, the message or the focus. On the same dinner its error
+// stays visible through the refresh.
+async function gpSend(id, body, focus) {
+  const asked = gpRequest;
+  $("#gp-error").textContent = "";
+  $("#gp-list").inert = true; // no second action on a list that is about to change
+  let failure = null;
+  try {
+    await api(`/api/admin/guest-photos/${id}`, { method: "POST", body: JSON.stringify(body) });
+  } catch (err) {
+    if (err.status === 401) return start();
+    failure = err.message;
+  }
+  if (asked !== gpRequest) return;
+  if (failure) $("#gp-error").textContent = failure; // stays through the refresh below
+  const refresh = loadGuestPhotos({ keepMessage: true }), mine = gpRequest;
+  await refresh;
+  if (mine === gpRequest) ($(focus) ?? $("#gp-status")).focus();
+}
+$("#gp-list").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.act;
+  if (act === "withdraw") return gpSend(id, { action: "permissions", publicOk: false }, `[data-perm="peopleCleared"][data-id="${id}"]`);
+  gpSend(id, { action: act, replace: $(`[data-swap="${id}"]`)?.value ?? null }, "#gp-list button");
+});
+$("#gp-list").addEventListener("change", (e) => {
+  const c = e.target.closest("input[data-perm]");
+  if (c) gpSend(c.dataset.id, { action: "permissions", [c.dataset.perm]: c.checked }, `[data-perm="${c.dataset.perm}"][data-id="${c.dataset.id}"]`);
+});
+
+// The supplied photography, under its existing permissions (Homepage album below is where those change).
+async function drawSupplied(mine = gpRequest) {
+  $("#gp-status").disabled = true;
+  if (!album) await loadAlbum();
+  if (!album || mine !== gpRequest) return;
+  $("#gp-list").inert = false;
+  $("#gp-summary").textContent = `${album.library.length} supplied photos. They belong to no single dinner, so they stay in this collection; edit them in Homepage album below.`;
+  $("#gp-list").innerHTML = album.library.map((l) => `<li class="gp-card">
+      <img src="${l.path}-480.webp" loading="lazy" alt="${esc(l.alt)}">
+      <div><p class="album-status ${!l.showsPeople || album.permissions[l.file] ? "is-public" : "is-hidden"}">${l.file.toUpperCase()}</p>
+        <p class="fine">${l.showsPeople ? (album.permissions[l.file] ? "Shows people · permission to publish confirmed" : "Shows people · permission not confirmed") : "No guests or team shown"}</p></div>
+    </li>`).join("");
+}
 
 start();

@@ -161,6 +161,17 @@
 .view .edit-rows + .label, .view h2.label { margin-top: 24px; }
 #menu-form, #album-form { margin-top: 4px; }
 #album-load { margin-top: 12px; }
+/* Guest photos review queue (Photo album) */
+.gp-title { font-size: 22px; margin: 28px 0 4px; }
+.gp-filters { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 12px; }
+.gp-filters .field { flex: 1 1 220px; }
+.gp-grid { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.gp-card { display: grid; grid-template-columns: 120px 1fr; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.gp-card img { display: block; width: 120px; height: 150px; object-fit: cover; background: #e6ddcf; }
+.gp-card .fine { margin: 2px 0 6px; }
+.gp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 8px 0; }
+.gp-actions .btn { min-height: 44px; padding: 0 20px; }
+.gp-swap { flex-basis: 100%; margin: 0; }
 .host .btn { min-height: 46px; }
 #venue-help, #address-help { margin: -4px 0 22px; } /* help under a field belongs to that field */
 

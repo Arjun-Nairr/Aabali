@@ -59,12 +59,14 @@ export default {
       if (path === "/api/manage" && req.method === "GET") return await manageBooking(req, sql, env);
       if (path === "/api/manage/cancel" && req.method === "POST") return await cancelBooking(req, sql, env, url, ctx);
       if (path === "/api/feedback" && (req.method === "GET" || req.method === "POST")) return await feedback(req, sql, env, url);
+      if (path.startsWith("/api/photo-album")) return await photoAlbum(req, path, sql, env, url);
 
       if (path.startsWith("/api/admin/")) {
         const user = await sessionUser(req, env);
         if (!user) return err(401, "Sign in required");
         if (!isHost(user, env)) return err(403, "This account is not authorised to manage dinners");
         if (req.method !== "GET" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
+        if (path.startsWith("/api/admin/guest-photos")) return await adminGuestPhotos(req, path, sql, env, url);
         return await admin(req, path, sql, user);
       }
 
@@ -90,7 +92,8 @@ export default {
     await processRefunds(sql, env); // Ticket 08: look again at refunds the (simulated) provider left pending
     await sendDueHostCancellations(sql, env); // Ticket 08: retry host cancellation emails that failed or went unanswered
     await sendDueReminders(sql, env); // Ticket 09: 24-hour reminders
-    await sendDueFeedback(sql, env); // Ticket 10: post-dinner survey emails
+    await sendDueFeedback(sql, env); // Ticket 10: post-dinner survey emails (with the photo album link)
+    if (albumOn(env)) await cleanupGuestPhotos(sql).catch((e) => console.error("Photo cleanup", e.message)); // photo album: photos 30 days after upload
   },
 };
 
@@ -976,7 +979,7 @@ Your private booking page has these details too.`
 export const confirmationHasArrival = (b) => Boolean(b.booked_late && b.address?.trim());
 
 // The guest email layout (confirmation, reminder). `note` is plain text; line breaks are kept.
-function emailHtml({ heading, intro, rows, note, link, ref, button = "Manage your booking" }) {
+function emailHtml({ heading, intro, rows, note, link, ref, button = "Manage your booking", second = null }) {
   const td = "padding:10px 0;border-bottom:1px solid #d9cfbe;vertical-align:top";
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#f5efe5;color:#1a1613;font:16px/1.5 Nunito,Arial,sans-serif">
 <div style="max-width:520px;margin:0 auto;padding:32px 20px">
@@ -989,6 +992,8 @@ ${rows.map(([k, v]) => `<tr><td style="${td};color:#5c544b;width:42%">${k}</td><
 <p style="margin:20px 0">${escHtml(note).replace(/\n/g, "<br>")}</p>
 <p style="margin:28px 0 8px"><a href="${escHtml(link)}" style="display:inline-block;background:#e1251b;color:#fff;text-decoration:none;font-weight:700;padding:14px 28px;border-radius:3px">${escHtml(button)}</a></p>
 <p style="margin:0 0 28px;font-size:14px;color:#5c544b">This link is private to your booking. Please don’t forward it. Quote ${ref} if you contact us.</p>
+${second ? `<p style="margin:0 0 8px"><a href="${escHtml(second.link)}" style="display:inline-block;border:1px solid #1a1613;color:#1a1613;text-decoration:none;font-weight:700;padding:13px 27px;border-radius:3px">${escHtml(second.button)}</a></p>
+<p style="margin:0 0 28px;font-size:14px;color:#5c544b">${escHtml(second.note)}</p>` : ""}
 <p style="margin:0;font-size:13px;color:#5c544b">A’abali Supper Club · Dubai</p>
 </div></body></html>`;
 }
@@ -1110,8 +1115,10 @@ const FEEDBACK_OPEN = `b.status = 'confirmed' and b.no_show_at is null and b.boo
 const FEEDBACK_DUE = `${FEEDBACK_OPEN} and now() >= ${FEEDBACK_DUE_AT} and now() < ${FEEDBACK_DUE_AT} + interval '3 days'
   and not exists (select 1 from feedback f where f.booking_id = b.id)`;
 const FEEDBACK_TEXT_MAX = 600;
+const ALBUM_EMAIL_NOTE = "The photo album is optional and separate from the survey. You can share this photo link with your party: anyone with it can view the album, and your booking can add one photo. Photos stay in the album for 30 days.";
 
-export function feedbackEmail(b, link) {
+// albumLink (optional): the private photo album, a separate link that works whether or not the survey is answered.
+export function feedbackEmail(b, link, albumLink = null) {
   const ref = bookingRef(b.id);
   const first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
   const rows = [["Booking reference", ref], ["Dinner", `${dubaiLong(b.starts_at)} (Dubai time)`]];
@@ -1119,9 +1126,11 @@ export function feedbackEmail(b, link) {
   const text = [`Hi ${first},`, "", "Thank you for joining us at A’abali. We’d love to hear how the evening was.", "",
     ...rows.map(([k, v]) => `${k}: ${v}`), "", note, "",
     `Share your feedback: ${link}`, "This link is private to your booking. Please don’t forward it.", "",
+    ...(albumLink ? [`View or upload photos: ${albumLink}`, ALBUM_EMAIL_NOTE, ""] : []),
     "A’abali Supper Club · Dubai"].join("\n");
   const html = emailHtml({ heading: "How was your evening?", intro: `Hi ${first}, thank you for joining us at A’abali. We’d love to hear how the evening was.`,
-    rows, note, link, ref, button: "Share your feedback" });
+    rows, note, link, ref, button: "Share your feedback",
+    second: albumLink && { link: albumLink, button: "View or upload photos", note: ALBUM_EMAIL_NOTE } });
   return { subject: `How was your A’abali dinner? · ${ref}`, text, html };
 }
 
@@ -1131,7 +1140,9 @@ export async function sendFeedbackRequest(sql, env, bookingId, scope = null) {
     `${BOOKING_VIEW} join payments p on p.id = b.confirmed_payment_id
      where b.id = $1 and ${FEEDBACK_DUE} and ($2::text is null or b.token_hash = $2)`, [bookingId, scope]);
   if (!b) return "ineligible"; // cancelled, marked no-show, answered, or out of the window since it was picked
-  const message = feedbackEmail(b, `${env.SITE_URL.replace(/\/$/, "")}/feedback#${await manageToken(env, b.id, "feedback")}`);
+  const site = env.SITE_URL.replace(/\/$/, "");
+  const message = feedbackEmail(b, `${site}/feedback#${await manageToken(env, b.id, "feedback")}`,
+    albumOn(env) ? `${site}/album#${await manageToken(env, b.id, "album")}` : null);
   return deliver(sql, env, b.id, "feedback", JSON.stringify({ from: EMAIL_FROM(env), to: [b.booker_email], ...message }));
 }
 
@@ -1567,4 +1578,283 @@ async function servePhoto(req, env, url) {
   out.headers.set("cache-control", cache);
   out.headers.delete("etag");
   return out;
+}
+
+// ---------- Private dinner photo album (docs: private dinner photo album spec) ----------
+// Each eligible booking has a private album link: /album#<id>.<HMAC("album:" + id)> (same secret as Manage Booking,
+// its own purpose, so it opens neither Manage Booking nor the survey, and they don't open it). Whoever holds the link
+// shares that booking's access and its one photo. Every request, image reads included, checks the link, the booking's
+// eligibility and the dinner, so a link only ever reaches its own dinner's album. Guests see approved photos only (their
+// own submission shows as a status, without the image); the host sees everything.
+// Images and records are both in Neon (guest_photos.data, compressed by the page to at most 512 KB). PHOTO_ALBUM
+// ("true") turns the album on; without it (the preview and production until the owner approves) the album is off: no
+// guest page, no email link, no cleanup, and the host's Photo album area works without touching guest_photos.
+const albumOn = (env) => env.PHOTO_ALBUM === "true";
+const ALBUM_SHOWN = 30;                     // approved photos shown per dinner
+const PHOTO_MAX_BYTES = 512 * 1024;         // per photo, after the page compresses it; also the schema's limit
+const STORAGE_CAP = 100 * 1024 * 1024;      // all guest photos on the site together
+const PHOTO_DAYS = 30;                      // a photo expires this many days after upload
+// The storage pool limits and cleans up: the whole site. This Worker always uses it; only the checks' own local entry
+// (scripts/album-test-worker.js, never deployed) passes a pool limited to fixture dinners, so its uploads, expiry and
+// quota never reach other photos. No request or variable can change it here.
+export const ALBUM_SITE = Object.freeze({ scope: null, cap: STORAGE_CAP });
+// In the pool: every photo, or with a scope only photos of dinners with that venue label. $N is the scope parameter.
+const IN_POOL = (n) => `($${n}::text is null or g.dinner_id in (select id from dinners where venue = $${n}))`;
+// Live = not yet expired. An expired photo is never shown or served, whether or not cleanup has reached it yet.
+const LIVE = `g.uploaded_at > now() - interval '${PHOTO_DAYS} days'`;
+// Deadlines from the dinner's date in Dubai: uploads close at the end of the 30th day after dinner. The album closes
+// 30 days later, when the last photo it can hold has expired (midnight, Dubai time).
+const DINNER_DAY = `date_trunc('day', d.starts_at at time zone 'Asia/Dubai')`;
+const UPLOADS_CLOSE = `((${DINNER_DAY} + interval '31 days') at time zone 'Asia/Dubai')`;
+const VIEWING_CLOSE = `((${DINNER_DAY} + interval '${31 + PHOTO_DAYS} days') at time zone 'Asia/Dubai')`;
+// Confirmed and paid, not a whole-party no-show, dinner started. Cancelled bookings fail status = 'confirmed'.
+const ALBUM_OPEN = `b.status = 'confirmed' and b.no_show_at is null and p.ziina_id is not null and p.resolution = 'confirmed'
+  and d.starts_at <= now()`;
+const ALBUM_LINK = "This album link isn’t valid.";
+// Uploads take this lock first, so the one-per-booking and storage checks see every upload that finished before.
+// ponytail: one lock for all uploads on the site; fine at supper-club volume, per-dinner locks if it ever isn't.
+const UPLOAD_LOCK = "select pg_advisory_xact_lock(hashtext('aabali.guest_photos'))";
+
+// Cleanup, in the pool only. 1. Expired photos whose dinner's upload window has closed: the row goes (image and
+// record). 2. Expired photos while the window is still open: the image goes (data null, 0 bytes) and the record stays,
+// so the booking's one upload stays used until the window closes; step 1 deletes it then. Only guest_photos rows.
+const cleanupQueries = (tx, scope) => [
+  tx.query(
+    `delete from guest_photos g using dinners d where d.id = g.dinner_id and ${IN_POOL(1)}
+       and g.uploaded_at <= now() - interval '${PHOTO_DAYS} days' and now() >= ${UPLOADS_CLOSE} returning g.id`, [scope]),
+  tx.query(
+    `update guest_photos g set data = null, bytes = 0
+     where ${IN_POOL(1)} and g.uploaded_at <= now() - interval '${PHOTO_DAYS} days' and g.data is not null returning g.id`, [scope]),
+];
+// The scheduled job (production) runs it for the whole site; uploads and album views run it too, so the preview (no
+// scheduled job) cleans up as well. `scope` (checks only) limits it to dinners with that venue label.
+export async function cleanupGuestPhotos(sql, scope = null) {
+  const [removed, emptied] = await sql.transaction((tx) => cleanupQueries(tx, scope));
+  return { removed: removed.length, emptied: emptied.length };
+}
+
+// Bytes still free in the pool: the cap minus live photos.
+export async function storageRoom(sql, pool = ALBUM_SITE) {
+  const [r] = await sql.query(`select greatest(0, $2::bigint - coalesce(sum(g.bytes), 0))::bigint as room from guest_photos g where ${LIVE} and ${IN_POOL(1)}`,
+    [pool.scope, pool.cap]);
+  return Number(r.room);
+}
+
+async function albumBooking(sql, env, req) {
+  const id = await manageBookingId(env, req.headers.get("x-album-token"), "album");
+  if (!id) return null;
+  const [b] = await sql.query(
+    `select b.id, b.dinner_id, b.seats, d.starts_at, ${UPLOADS_CLOSE} as uploads_close, ${VIEWING_CLOSE} as viewing_close,
+            now() < ${UPLOADS_CLOSE} as uploads_open, now() < ${VIEWING_CLOSE} as viewing_open
+     from bookings b join dinners d on d.id = b.dinner_id join payments p on p.id = b.confirmed_payment_id
+     where b.id = $1 and ${ALBUM_OPEN}`, [id]);
+  return b ?? null;
+}
+
+async function albumView(sql, b, pool) {
+  const [photos, [u]] = await sql.transaction((tx) => [
+    tx.query(
+      `select g.id, g.status, g.booking_id = $2 as mine, g.public_ok, g.uploaded_at,
+              g.uploaded_at + interval '${PHOTO_DAYS} days' as expires_at from guest_photos g
+       where g.dinner_id = $1 and ${LIVE} and (g.status = 'approved' or g.booking_id = $2)
+       order by coalesce(g.reviewed_at, g.uploaded_at), g.id`, [b.dinner_id, b.id]),
+    // The booking's upload counts while its record exists, expired or not (cleanup keeps it until uploads close).
+    tx.query("select count(*)::int as used from guest_photos where booking_id = $1", [b.id]),
+  ]);
+  const iso = (t) => t && new Date(t).toISOString();
+  const mine = photos.filter((p) => p.mine);
+  return {
+    reference: bookingRef(b.id), startsAt: iso(b.starts_at), uploadsOpen: b.uploads_open, viewingOpen: b.viewing_open,
+    uploadsClose: iso(b.uploads_close), viewingClose: iso(b.viewing_close), maxBytes: PHOTO_MAX_BYTES, photoDays: PHOTO_DAYS,
+    allowance: { used: u.used, max: 1 }, storageRoom: await storageRoom(sql, pool),
+    album: photos.filter((p) => p.status === "approved").map((p) => ({ id: p.id, expiresAt: iso(p.expires_at) })),
+    mine: mine.map((p) => ({ id: p.id, status: p.status, publicOk: p.public_ok, at: iso(p.uploaded_at), expiresAt: iso(p.expires_at) })),
+  };
+}
+
+// The first bytes decide the type, not the file name or the browser's label. HEIC is refused with its own message:
+// the album page converts photos to JPEG where the browser can read them (iPhone Safari can).
+export function sniffImage(u8) {
+  const at = (i, s) => [...s].every((c, k) => u8[i + k] === c.charCodeAt(0));
+  if (u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) return "image/jpeg";
+  if (u8[0] === 0x89 && at(1, "PNG")) return "image/png";
+  if (at(0, "RIFF") && at(8, "WEBP")) return "image/webp";
+  if (at(4, "ftyp") && ["heic", "heix", "hevc", "heif", "mif1", "msf1"].some((t) => at(8, t))) return "heic";
+  return null;
+}
+
+// Image bytes travel to and from Neon as base64 text (decode/encode in SQL).
+const toBase64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const fromBase64 = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); // atob skips the line breaks encode() adds
+
+export async function photoAlbum(req, path, sql, env, url, pool = ALBUM_SITE) {
+  if (!albumOn(env)) return err(503, "Photo sharing isn’t available yet.");
+  if (req.method !== "GET" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
+  const b = await albumBooking(sql, env, req);
+  if (!b) return err(404, ALBUM_LINK);
+  if (!b.viewing_open) return json({ closed: true, viewingClose: new Date(b.viewing_close).toISOString(), reference: bookingRef(b.id) }, 410);
+
+  if (path === "/api/photo-album" && req.method === "GET") {
+    await cleanupGuestPhotos(sql, pool.scope);
+    return json(await albumView(sql, b, pool));
+  }
+
+  const img = path.match(/^\/api\/photo-album\/photos\/([0-9a-f-]{36})$/);
+  if (img && req.method === "GET") {
+    // Approved, unexpired photos of this dinner only. A pending photo, even the holder's own, opens only for the host.
+    const [p] = await sql.query(
+      `select g.content_type, encode(g.data, 'base64') as b64 from guest_photos g
+       where g.id = $1 and g.dinner_id = $2 and g.status = 'approved' and ${LIVE} and g.data is not null`, [img[1], b.dinner_id]);
+    return p ? photoResponse(p) : err(404, "Photo not found");
+  }
+
+  if (path === "/api/photo-album/photos" && req.method === "POST") return uploadPhoto(req, sql, b, pool);
+  return err(404, "Not found");
+}
+
+const photoResponse = (p) => new Response(fromBase64(p.b64), { headers: { "content-type": p.content_type,
+  "cache-control": "private, no-store", "content-disposition": "inline", "content-security-policy": "default-src 'none'", ...SECURITY_HEADERS } });
+
+// One photo per booking, raw bytes in the body. x-photo-id is chosen by the page for the file and reused on a retry, so
+// a resend after a lost answer returns the saved photo instead of counting twice. The insert is one transaction: take
+// the upload lock, clean up the pool (no scheduled job needed), then insert only if this booking has no photo record
+// (an expired one still counts until uploads close) and the pool stays within its cap with this photo's actual size.
+// The unique index on booking_id backs up the first rule.
+async function uploadPhoto(req, sql, b, pool) {
+  if (!b.uploads_open) return err(403, "Uploads for this dinner have closed. The album stays open to view.");
+  const id = req.headers.get("x-photo-id") ?? "";
+  if (!UUID.test(id)) return err(400, "Missing photo id");
+  const tooLarge = "This photo is too large. Each photo can be up to 512 KB after the page shrinks it.";
+  if (Number(req.headers.get("content-length") ?? 0) > PHOTO_MAX_BYTES) return err(413, tooLarge);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (!bytes.length) return err(400, "The photo arrived empty. Please try again.");
+  if (bytes.length > PHOTO_MAX_BYTES) return err(413, tooLarge);
+  const type = sniffImage(bytes);
+  if (type === "heic") return err(415, "This photo is in HEIC format, which this browser couldn’t convert. Open the album on your iPhone, or save the photo as JPEG, then try again.");
+  if (!type) return err(415, "Only photos can be uploaded (JPEG, PNG or WebP).");
+  const publicOk = req.headers.get("x-public-ok") === "true";
+
+  const [, , , inserted] = await sql.transaction((tx) => [
+    tx.query(UPLOAD_LOCK),
+    ...cleanupQueries(tx, pool.scope),
+    tx.query(
+      `insert into guest_photos (id, dinner_id, booking_id, content_type, bytes, data, public_ok)
+       select $1, $2, $3, $4, $5::int, decode($6, 'base64'), $7
+       where not exists (select 1 from guest_photos where id = $1 or booking_id = $3)
+         and (select coalesce(sum(g.bytes), 0) from guest_photos g where ${IN_POOL(8)}) + $5::int <= $9::bigint
+       returning id`, [id, b.dinner_id, b.id, type, bytes.length, toBase64(bytes), publicOk, pool.scope, pool.cap]),
+  ]);
+  if (inserted.length) return json({ id, status: "pending", ...(await albumView(sql, b, pool)) }, 201);
+
+  // Not inserted: a retry of this upload, this booking's photo already shared, or no room for this photo's size.
+  const [row] = await sql.query(
+    `select id, booking_id, status, ${LIVE.replaceAll("g.", "")} as live from guest_photos where id = $1 or booking_id = $2 order by id = $1 desc limit 1`, [id, b.id]);
+  const v = await albumView(sql, b, pool);
+  if (row?.booking_id === b.id && row.id === id && row.live) return json({ id, status: row.status, ...v }); // a resend: answer from the saved photo
+  if (row?.booking_id === b.id) return json({ error: row.live ? "This booking has already shared its photo. Thank you!"
+    : "This booking’s photo has already been shared and has now expired. Each booking can share one photo.", code: "one_per_booking", ...v }, 409);
+  if (row) return err(409, "Please choose the photo again.");
+  return json({ error: v.storageRoom >= PHOTO_MAX_BYTES / 16 ? `The album has room for photos up to ${Math.floor(v.storageRoom / 1024)} KB right now. Please try a smaller photo, or try again in a few days.`
+    : "The album can’t take more photos right now. Please try again in a few days.", code: "storage_full", ...v }, 409);
+}
+
+// ---- Host: the guest photo review queue (inside the Photo album area) ----
+async function adminGuestPhotos(req, path, sql, env, url) {
+  const L = { perBooking: 1, shown: ALBUM_SHOWN, maxBytes: PHOTO_MAX_BYTES, storageCap: STORAGE_CAP, photoDays: PHOTO_DAYS };
+  if (!albumOn(env)) return path === "/api/admin/guest-photos" && req.method === "GET"
+    ? json({ enabled: false, limits: L, dinners: [], photos: [] }) : err(404, "Guest photos are off on this site");
+  if (path === "/api/admin/guest-photos" && req.method === "GET") {
+    const dinner = url.searchParams.get("dinner");
+    if (dinner && !UUID.test(dinner)) return err(400, "Unknown dinner");
+    const [dinnersList, photos] = await sql.transaction((tx) => [
+      tx.query(
+        `select d.id, d.starts_at, d.venue, ${UPLOADS_CLOSE} as uploads_close, ${VIEWING_CLOSE} as viewing_close,
+                count(g.id) filter (where g.status = 'pending')::int as pending,
+                count(g.id) filter (where g.status = 'approved')::int as approved
+         from dinners d left join guest_photos g on g.dinner_id = d.id and ${LIVE}
+         where d.starts_at <= now() and (g.id is not null or now() < ${VIEWING_CLOSE})
+         group by d.id order by d.starts_at desc`),
+      tx.query(
+        `select g.id, g.dinner_id, g.booking_id, g.status, g.public_ok, g.people_cleared, g.public_selected, g.bytes,
+                g.uploaded_at, g.reviewed_at, g.uploaded_at + interval '${PHOTO_DAYS} days' as expires_at
+         from guest_photos g where ${LIVE} and ($1::uuid is null or g.dinner_id = $1)
+         order by g.status = 'pending' desc, coalesce(g.reviewed_at, g.uploaded_at) desc limit 500`, [dinner]),
+    ]);
+    const iso = (t) => t && new Date(t).toISOString();
+    return json({
+      enabled: true, limits: L, storageUsed: STORAGE_CAP - await storageRoom(sql),
+      dinners: dinnersList.map((d) => ({ id: d.id, startsAt: iso(d.starts_at), venue: d.venue, uploadsClose: iso(d.uploads_close),
+        viewingClose: iso(d.viewing_close), pending: d.pending, approved: d.approved })),
+      photos: photos.map((p) => ({ id: p.id, dinnerId: p.dinner_id, reference: bookingRef(p.booking_id), status: p.status,
+        publicOk: p.public_ok, peopleCleared: p.people_cleared, publicSelected: p.public_selected, bytes: p.bytes,
+        uploadedAt: iso(p.uploaded_at), reviewedAt: iso(p.reviewed_at), expiresAt: iso(p.expires_at) })),
+    });
+  }
+  const img = path.match(/^\/api\/admin\/guest-photos\/([0-9a-f-]{36})\/image$/);
+  if (img && req.method === "GET") {
+    const [p] = await sql.query(`select g.content_type, encode(g.data, 'base64') as b64 from guest_photos g where g.id = $1 and ${LIVE} and g.data is not null`, [img[1]]);
+    return p ? photoResponse(p) : err(404, "Photo not found");
+  }
+  const m = path.match(/^\/api\/admin\/guest-photos\/([0-9a-f-]{36})$/);
+  if (m && req.method === "POST") return reviewPhoto(sql, m[1], await req.json().catch(() => null));
+  return err(404, "Not found");
+}
+
+// approve (pending, or back from not added / removed; `replace` swaps an approved photo out of a full album), reject
+// (pending), remove (approved). Permission fields: peopleCleared, publicSelected (needs the uploader's public-use choice
+// and peopleCleared), publicOk: false (records the uploader withdrawing public use). Expired photos can't be changed.
+async function reviewPhoto(sql, id, body) {
+  const action = body?.action;
+  const [p] = await sql.query(`select g.dinner_id, g.status from guest_photos g where g.id = $1 and ${LIVE}`, [id]);
+  if (!p) return err(404, "Photo not found");
+  if (action === "approve") {
+    const replace = body.replace ?? null;
+    if (replace !== null && !UUID.test(replace)) return err(400, "Choose the photo to swap out");
+    // One statement after the dinner lock, so the swap and the approval happen together or not at all. A named swap
+    // must be an approved, unexpired photo of the same dinner.
+    const res = await sql.transaction((tx) => [
+      tx.query("select id from dinners where id = $1 for no key update", [p.dinner_id]),
+      tx.query(
+        `with t as (select id from guest_photos g where g.id = $1 and g.dinner_id = $3 and g.status in ('pending', 'rejected', 'removed') and ${LIVE}),
+              r as (select id from guest_photos g where $2::uuid is not null and g.id = $2 and g.dinner_id = $3 and g.status = 'approved' and ${LIVE}),
+              shown as (select count(*) as n from guest_photos g where g.dinner_id = $3 and g.status = 'approved' and ${LIVE})
+         update guest_photos g set status = case when g.id = $1 then 'approved' else 'removed' end, reviewed_at = now(),
+           public_selected = g.public_selected and g.id = $1
+         where (g.id in (select id from t) or g.id in (select id from r))
+           and exists (select 1 from t)
+           and ($2::uuid is null or exists (select 1 from r))
+           and (select n from shown) - (select count(*) from r) < ${ALBUM_SHOWN}
+         returning g.id, g.status`, [id, replace, p.dinner_id]),
+    ]);
+    if (!res[1].some((r) => r.id === id)) {
+      const [{ shown }] = await sql.query(
+        `select count(*)::int as shown from guest_photos g where g.dinner_id = $1 and g.status = 'approved' and ${LIVE}`, [p.dinner_id]);
+      return err(409, replace ? "That swap couldn’t be made: the photo to swap out is no longer in the album. Reload the list."
+        : shown >= ALBUM_SHOWN ? `This dinner’s album already shows ${ALBUM_SHOWN} photos. Choose one to swap out.`
+        : "This photo can’t be approved from its current state. Reload the list.");
+    }
+    return json({ id, status: "approved", swappedOut: res[1].find((r) => r.id !== id)?.id ?? null });
+  }
+  if (action === "reject" || action === "remove") {
+    const from = action === "reject" ? "pending" : "approved", to = action === "reject" ? "rejected" : "removed";
+    const [row] = await sql.query(
+      `update guest_photos g set status = $3, reviewed_at = now(), public_selected = false where g.id = $1 and g.status = $2 and ${LIVE} returning g.id`,
+      [id, from, to]);
+    return row ? json({ id, status: to }) : err(409, "This photo has changed since the list loaded. Reload the list.");
+  }
+  if (action === "permissions") {
+    const bool = (v) => (v === undefined ? null : typeof v === "boolean" ? v : undefined);
+    const people = bool(body.peopleCleared), selected = bool(body.publicSelected);
+    if (people === undefined || selected === undefined || (body.publicOk !== undefined && body.publicOk !== false))
+      return err(400, "Send peopleCleared or publicSelected as true or false; publicOk can only be withdrawn (false)");
+    const [row] = await sql.query(
+      `update guest_photos g set people_cleared = coalesce($2, people_cleared), public_ok = public_ok and not $4,
+         public_selected = case when not coalesce($2, people_cleared) or $4 then false else coalesce($3, public_selected) end
+       where g.id = $1 and ${LIVE}
+         and (coalesce($3, false) = false or (public_ok and not $4 and coalesce($2, people_cleared)))
+       returning id, public_ok, people_cleared, public_selected`, [id, people, selected, body.publicOk === false]);
+    if (!row) return err(409, "A photo can be selected for public use only when its uploader allowed it and people in it have agreed.");
+    return json({ id, publicOk: row.public_ok, peopleCleared: row.people_cleared, publicSelected: row.public_selected });
+  }
+  return err(400, "Unknown action");
 }

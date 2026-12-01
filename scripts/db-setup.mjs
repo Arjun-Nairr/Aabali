@@ -2,10 +2,17 @@
 // Usage: npm run db:setup            (schema only, safe to re-run)
 //        npm run db:setup -- --seed  (schema + dev dinners if none exist + sample menus for dev dinners without one)
 //        npm run db:setup -- --fixtures  (replace the development booking and payment fixtures, see below)
+//        npm run db:setup -- --album     (only db/album.sql: the photo album tables)
 //        add --test to target TEST_DATABASE_URL (the disposable test branch) instead of DATABASE_URL
 import { readFileSync } from "node:fs";
 import { neon } from "@neondatabase/serverless";
 
+// The album migration is always its own step: refuse it with other changes before reading settings or connecting.
+const mixed = ["--seed", "--fixtures"].filter((f) => process.argv.includes(f));
+if (process.argv.includes("--album") && mixed.length) {
+  console.error(`--album runs alone: remove ${mixed.join(" and ")} (nothing was changed; no database was contacted).`);
+  process.exit(1);
+}
 const vars = Object.fromEntries(
   readFileSync(new URL("../.dev.vars", import.meta.url), "utf8")
     .split(/\r?\n/).filter((l) => /^\w+=/.test(l)).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1).trim()]),
@@ -16,10 +23,20 @@ const sql = neon(vars[key]);
 console.log(`Target: ${key} (${new URL(vars[key]).hostname.split(".")[0]})`);
 
 // Strip -- comments first (they may contain ';'), then run one statement at a time.
-// ponytail: naive split on ';', fine while schema.sql has no functions or string literals containing ';'.
-const schema = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8").replace(/--.*$/gm, "");
-for (const stmt of schema.split(";").map((s) => s.trim()).filter(Boolean)) await sql.query(stmt);
-console.log("Schema applied.");
+// ponytail: naive split on ';', fine while the SQL files have no functions or string literals containing ';'.
+// --album applies only db/album.sql (the photo album tables); the plain run never does, so the album migration is
+// always a separate, deliberate step.
+// The album file runs as one transaction (all or nothing), and a `do $$ ... $$` block stays one statement.
+const statements = (file) => readFileSync(new URL(`../db/${file}`, import.meta.url), "utf8").replace(/--.*$/gm, "")
+  .split("$$").map((part, i) => (i % 2 ? part : part.replaceAll(";", "\u0000"))).join("$$")
+  .split("\u0000").map((s) => s.trim()).filter(Boolean);
+if (process.argv.includes("--album")) {
+  await sql.transaction((tx) => statements("album.sql").map((s) => tx.query(s)));
+  console.log("album.sql applied (one transaction).");
+} else {
+  for (const stmt of statements("schema.sql")) await sql.query(stmt);
+  console.log("schema.sql applied.");
+}
 
 if (process.argv.includes("--seed")) {
   const [{ n }] = await sql.query("select count(*)::int as n from dinners");

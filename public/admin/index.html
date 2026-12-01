@@ -191,6 +191,22 @@
 
       <section id="view-album" class="view" hidden>
         <div class="view-head"><h1 tabindex="-1">Photo album</h1></div>
+        <!-- Guest photos: one library of uploads from every dinner's private album link, filtered by dinner. -->
+        <section class="gp" aria-labelledby="gp-heading">
+          <h2 id="gp-heading" class="gp-title">Guest photos</h2>
+          <p class="lede">Photos guests add through their dinner’s private album link. Guests see only the photos you approve, up to 30 per dinner. Public use is a separate permission.</p>
+          <div class="gp-filters">
+            <label class="field">Dinner<select id="gp-dinner"><option value="">All dinners</option></select></label>
+            <label class="field">Show<select id="gp-status">
+              <option value="pending">Awaiting review</option><option value="approved">In the album</option>
+              <option value="rejected">Not added</option><option value="removed">Taken out</option><option value="">All</option>
+            </select></label>
+          </div>
+          <p class="muted" id="gp-summary" role="status"></p>
+          <p class="form-error" id="gp-error" role="alert"></p>
+          <ul id="gp-list" class="gp-grid"></ul>
+        </section>
+        <h2 class="gp-title">Homepage album</h2>
         <p class="lede">Fills “The evening” on the homepage in this order: the first 8 published photos, with people shown only once their permission is confirmed.</p>
         <!-- Ticket 05: photo album, chosen from the supplied photography. Loaded the first time this view opens. -->
         <p class="muted" id="album-loading" role="status" hidden>Loading the album…</p>
