@@ -17,7 +17,18 @@ window.dubai = {
   time: (iso) => fmt({ hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso)),
   ymd: (iso) => fmt({ year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso)).split("/").reverse().join("-"),
   hm: (iso) => fmt({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso)),
+  day: (iso) => fmt({ day: "numeric" }).format(new Date(iso)),
 };
+
+// After booking (guest.css): the dinner as a ticket, the venue's arch and the date numeral, as in checkout's dinner card.
+// `venue` and each row's value must already be escaped HTML.
+window.ticket = (startsAt, venue, rows = [], { note = "", past = false } = {}) => `<section class="ticket${past ? " is-past" : ""}" aria-label="Your dinner">
+  <div class="ticket-arch"><img src="assets/dsc05399-800.webp" alt="" width="800" height="533"></div>
+  <div><p class="ticket-day" aria-hidden="true">${dubai.day(startsAt)}</p><p class="ticket-date">${dubai.dateYear(startsAt)}</p>
+    <p class="ticket-time">${dubai.time(startsAt)} Dubai time · ${venue}</p></div>
+  ${rows.length ? `<dl class="ticket-facts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}
+  ${note ? `<p class="ticket-note">${note}</p>` : ""}
+</section>`;
 
 // Published, upcoming dinners with display strings added.
 window.loadDinners = async () => {

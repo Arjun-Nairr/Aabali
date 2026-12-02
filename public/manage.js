@@ -5,18 +5,19 @@
 const main = document.querySelector("#booking");
 let loadSequence = 0;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const show = (title, html) => {
-  main.innerHTML = `<h1 tabindex="-1">${title}</h1>${html}`;
+const show = (title, html, eyebrow = "Manage booking") => {
+  main.innerHTML = `<p class="eyebrow">${eyebrow}</p><h1 tabindex="-1">${title}</h1>${html}`;
   main.querySelector("h1").focus({ preventScroll: true });
 };
 const invalid = () => show("This booking link isn’t valid",
-  `<p class="lede">Open the <strong>Manage your booking</strong> button in your confirmation email. If it still doesn’t work, contact A’abali and quote the booking reference from that email.</p>`);
+  `<p class="lede">Open the <strong>Manage your booking</strong> button in your confirmation email. If it still doesn’t work, contact A’abali and quote the booking reference from that email.</p>
+  <div class="pb-actions"><a class="btn btn-ghost btn-block" href="./">Back to the homepage</a></div>`);
 
 async function load() {
   const sequence = ++loadSequence;
   const token = location.hash.slice(1); // the token uses URL-safe characters only
   if (!token) return invalid();
-  main.innerHTML = '<h1 tabindex="-1">Opening your booking…</h1>';
+  main.innerHTML = '<p class="eyebrow">Manage booking</p><h1 tabindex="-1">Opening your booking…</h1>';
   // A server that never answers would otherwise leave "Opening your booking…" up forever.
   const r = await fetch("/api/manage", { headers: { "x-manage-token": token }, signal: AbortSignal.timeout(15000) }).catch(() => null);
   if (sequence !== loadSequence) return;
@@ -24,7 +25,7 @@ async function load() {
   const b = r?.ok ? await r.json().catch(() => null) : null;
   if (sequence !== loadSequence) return;
   if (!b) return show("We couldn’t open your booking", `<p class="lede">It didn’t load this time. Please check your connection and try again.</p>
-    <button type="button" class="btn btn-ghost btn-block" style="margin-top:24px" onclick="load()">Try again</button>`);
+    <div class="pb-actions"><button type="button" class="btn btn-accent btn-block" onclick="load()">Try again</button></div>`);
 
   render(b, token);
 }
@@ -42,11 +43,12 @@ function cancelHtml(b, notice) {
   if (b.status === "cancelled") return `<div class="notice" role="status" tabindex="-1" id="cancel-result">Cancelled on ${when(c.cancelledAt)}. ${seatText(c.seatsReleased ?? b.seats)} released.
       ${c.refund?.status ? `${REFUND[c.refund.status](aed(c.refund.amountFils))}<br><small>${c.refund.simulated ? "Test: this refund is simulated and no money moves." : "Test: this refund is made in Ziina test mode and no money moves."}</small>`
         : `We have no refund record for this cancellation yet. Quote ${esc(b.reference)} if you contact A’abali.`}</div>`;
-  const policy = `<p class="fine"><strong>Test policy, not final:</strong> the whole booking can be cancelled until ${when(c.cancelBy)} (7 days before dinner) for a refund of the original charge. Refunds in this test move no money.</p>`;
-  if (!c.eligible) return `<div class="rv"><div class="rv-head"><h2>Cancel booking</h2></div>
+  const policy = `<p class="fine"><strong>Test policy, not final:</strong> 7 days before dinner. Refunds in this test move no money.</p>`;
+  if (!c.eligible) return `<section class="pb-card"><h2>Cancel booking</h2>
       ${notice ? `<p class="form-error" role="alert">${esc(notice)}</p>` : ""}
-      <p>Cancellation closed on ${when(c.cancelBy)}. To ask about your booking, contact A’abali and quote ${esc(b.reference)}.</p>${policy}</div>`;
-  return `<div class="rv" id="cancel"><div class="rv-head"><h2>Cancel booking</h2></div>${policy}
+      <p>Cancellation closed on ${when(c.cancelBy)}. To ask about your booking, contact A’abali and quote ${esc(b.reference)}.</p>${policy}</section>`;
+  return `<section class="pb-card" id="cancel"><h2>Cancel booking</h2>
+      <p>You can cancel the whole booking until <strong>${when(c.cancelBy)}</strong> for a refund of the original charge.</p>${policy}
       <button type="button" class="btn btn-ghost btn-block" id="cancel-start">Cancel this booking…</button>
       <div id="cancel-confirm" hidden>
         <p class="notice">You’re cancelling the whole booking: <strong>${seatText(c.seats)}</strong> will be released for others to book, and
@@ -54,31 +56,28 @@ function cancelHtml(b, notice) {
         <p class="form-error" role="alert" id="cancel-error"></p>
         <button type="button" class="btn btn-accent btn-block" id="cancel-yes">Yes, cancel my booking</button>
         <button type="button" class="btn btn-ghost btn-block" id="cancel-no" style="margin-top:10px">Keep my booking</button>
-      </div></div>`;
+      </div></section>`;
 }
 
+// Outcome first (status line), then the dinner ticket with how to get there, then guests, then cancelling.
 function render(b, token, notice) {
   const seats = seatText(b.seats);
   const cancelled = b.status === "cancelled";
-  show(cancelled ? "Booking cancelled" : "Your booking", `<p class="lede">${cancelled ? "Cancelled" : "Confirmed"} · ${seats} · paid ${aed(b.totalFils)}</p>
+  const rows = [["Reference", esc(b.reference)]];
+  if (!cancelled) rows.push(["Address", b.address ? esc(b.address) : "We’ll email the exact address before dinner."]);
+  if (b.arrivalDetails) rows.push(["Arrival", esc(b.arrivalDetails)]);
+  show(cancelled ? "Booking cancelled" : "Your booking", `<p class="pb-status ${cancelled ? "is-off" : "is-ok"}">${cancelled ? "Cancelled" : "Confirmed"} · ${seats} · paid ${aed(b.totalFils)}</p>
     ${cancelled ? cancelHtml(b) : ""}
-    <dl class="facts">
-      <div><dt>Reference</dt><dd>${esc(b.reference)}</dd></div>
-      <div><dt>Dinner</dt><dd>${dubai.date(b.startsAt)} at ${dubai.time(b.startsAt)}</dd></div>
-      <div><dt>Venue</dt><dd>${esc(b.venue)}</dd></div>
-      ${cancelled ? "" : `<div><dt>Address</dt><dd>${b.address ? esc(b.address) : "We’ll email the exact address before dinner."}</dd></div>`}
-      ${b.arrivalDetails ? `<div><dt>Arrival</dt><dd>${esc(b.arrivalDetails)}</dd></div>` : ""}
-    </dl>
-    ${cancelled ? "" : `<p class="fine">These details are private to your booking. Your reminder email the day before dinner repeats them.</p>`}
-    <div class="rv"><div class="rv-head"><h2>Booked by</h2></div>
-      <p>${[b.booker.name, b.booker.email, b.booker.phone].filter(Boolean).map(esc).join("<br>")}</p></div>
-    <div class="rv"><div class="rv-head"><h2>Guests</h2></div>
+    ${ticket(b.startsAt, esc(b.venue), rows, { past: cancelled, note: cancelled ? "" : "These details are private to your booking. Your reminder email the day before dinner repeats them." })}
+    <section class="pb-card"><h2>Guests</h2>
+      <p class="fine">Booked by ${[b.booker.name, b.booker.email, b.booker.phone].filter(Boolean).map(esc).join(" · ")}</p>
       <ul class="rv-guests">${b.guests.map((g) => `<li>
         <strong>Seat ${g.seat} · ${esc(g.name)}</strong>
         ${g.allergies.length ? `<span class="allergy">Allergies: ${g.allergies.map(esc).join(", ")}</span>` : `<small>No allergies declared</small>`}
         ${g.diet !== "No restriction" ? `<small>${esc(g.diet)}</small>` : ""}${g.notes ? `<small>${esc(g.notes)}</small>` : ""}
-      </li>`).join("")}</ul></div>
-    ${cancelled ? "" : `${cancelHtml(b, notice)}<p class="fine">To change guest details, contact A’abali and quote ${esc(b.reference)}.</p>`}`);
+      </li>`).join("")}</ul></section>
+    ${cancelled ? "" : `${cancelHtml(b, notice)}<section class="pb-card pb-card-quiet"><h2>Need to change something?</h2>
+      <p>To change guest details, contact A’abali and quote ${esc(b.reference)}.</p></section>`}`, cancelled ? "Cancelled" : "Manage booking");
   if (cancelled || !b.cancellation.eligible) return;
   const confirm = $("#cancel-confirm"), start = $("#cancel-start");
   start.onclick = () => { confirm.hidden = false; start.hidden = true; $("#cancel-yes").focus(); };

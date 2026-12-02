@@ -168,8 +168,7 @@ code { font: 14px ui-monospace, Consolas, monospace; background: rgb(26 22 19 / 
 .album-row { display: grid; grid-template-columns: 96px 1fr; gap: 14px; }
 .album-row img { width: 96px; height: 120px; object-fit: cover; }
 .album-status { font-size: 14px; font-weight: 700; margin: 0 0 8px; }
-.album-status.is-hidden, .album-status.is-over { color: var(--muted); }
-.album-status.is-over::before { content: ""; display: inline-block; width: 8px; height: 8px; border: 1.5px solid var(--muted); border-radius: 50%; margin-right: 8px; }
+.album-status.is-hidden { color: var(--muted); }
 .album-status.is-public::before { content: ""; display: inline-block; width: 8px; height: 8px; background: #2f8f5b; border-radius: 50%; margin-right: 8px; }
 .edit-rows .check { min-height: 36px; font-size: 15px; }
 .library { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; }

@@ -9,40 +9,33 @@
   <title>Your dinner album · A’abali Supper Club</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..800,100;1,9..144,300..800,100&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
-  <style>
-    .album-main { max-width: 960px; padding-bottom: 64px; }
-    .album-main section { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 20px; }
-    .pick { display: block; margin-top: 16px; }
-    .pick input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
-    .pick:has(input:focus-visible) .btn { outline: 2px solid var(--accent); outline-offset: 3px; }
-    .queue { list-style: none; margin: 16px 0 0; padding: 0; }
-    .queue li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
-    .queue .is-error { color: var(--accent); font-weight: 700; flex-basis: 100%; }
-    .grid { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
-    .grid li { margin: 0; }
-    .grid img, .grid .ph { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #e6ddcf; border-radius: 2px; color: transparent; }
-    .grid a { display: block; }
-    .grid small { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
-    .tag { font-weight: 700; color: var(--ink); }
-    .img-failed { margin: 6px 0 0; font-size: 13px; }
-    .viewer { position: fixed; inset: 0; z-index: 10; background: rgb(16 11 6 / .94); display: grid; place-items: center; padding: 16px; }
-    .viewer img { max-width: 100%; max-height: calc(100svh - 96px); }
-    .viewer button { position: absolute; top: 12px; right: 12px; }
-    @media (min-width: 700px) { .album-main h1 { font-size: 40px; } }
-  </style>
+  <link rel="stylesheet" href="gallery.css">
+  <link rel="stylesheet" href="guest.css">
 </head>
-<body class="checkout">
-  <header class="co-header">
-    <a href="./" class="co-brand"><img src="assets/logomark.png" alt="A’abali home" width="28"></a>
+<body class="checkout guest guest-night">
+  <header class="pb-head">
+    <a href="./" class="pb-brand"><img src="assets/logomark.png" alt="" width="30"><span>A’abali</span></a>
+    <span class="pb-where">Dinner album</span>
   </header>
 
-  <main class="co-main album-main" id="album" aria-live="polite">
+  <main class="pb-main" id="album" aria-live="polite">
     <h1 tabindex="-1">Opening your album…</h1>
   </main>
 
+  <footer class="pb-foot">A’abali Supper Club · Dubai · <a href="./">Homepage</a></footer>
+
+  <dialog class="viewer" aria-label="Photo viewer">
+    <img alt="">
+    <p class="viewer-count" aria-live="polite"></p>
+    <button type="button" class="viewer-btn viewer-prev" data-step="-1" aria-label="Previous photo">‹</button>
+    <button type="button" class="viewer-btn viewer-next" data-step="1" aria-label="Next photo">›</button>
+    <button type="button" class="viewer-btn viewer-close" data-close aria-label="Close" autofocus>×</button>
+  </dialog>
+
   <script src="data.js"></script>
+  <script src="viewer.js"></script>
   <script src="album.js"></script>
 </body>
 </html>

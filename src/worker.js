@@ -423,16 +423,16 @@ const adminDinner = (d) => ({
   createdAt: new Date(d.created_at).toISOString(), updatedAt: new Date(d.updated_at).toISOString(),
 });
 
-const isHost = (user, env) =>
+export const isHost = (user, env) =>
   (env.HOST_USER_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean).includes(user.id);
 
 // Mutating admin calls must come from our own pages (the session cookie is SameSite=None).
-function sameOrigin(req, url) {
+export function sameOrigin(req, url) {
   return req.headers.get("origin") === url.origin;
 }
 
 // Ask Neon Auth who owns the session cookie. Returns { id, email } or null.
-async function sessionUser(req, env) {
+export async function sessionUser(req, env) {
   const cookie = req.headers.get("cookie");
   if (!cookie) return null;
   const r = await fetch(`${env.NEON_AUTH_URL}/get-session`, {
@@ -1115,7 +1115,7 @@ const FEEDBACK_OPEN = `b.status = 'confirmed' and b.no_show_at is null and b.boo
 const FEEDBACK_DUE = `${FEEDBACK_OPEN} and now() >= ${FEEDBACK_DUE_AT} and now() < ${FEEDBACK_DUE_AT} + interval '3 days'
   and not exists (select 1 from feedback f where f.booking_id = b.id)`;
 const FEEDBACK_TEXT_MAX = 600;
-const ALBUM_EMAIL_NOTE = "The photo album is optional and separate from the survey. You can share this photo link with your party: anyone with it can view the album, and your booking can add one photo. Photos stay in the album for 30 days.";
+const ALBUM_EMAIL_NOTE = "The photo album is optional and separate from the survey. You can share this photo link with your party: anyone with it can view the album, and your booking can add one photo. Each photo stays in the album for 30 days from the day it is uploaded.";
 
 // albumLink (optional): the private photo album, a separate link that works whether or not the survey is answered.
 export function feedbackEmail(b, link, albumLink = null) {
@@ -1442,6 +1442,7 @@ async function saveMenu(sql, id, body) {
 // members other than the host are visible) and can't be changed by the host. Photos with people are stored under
 // public/photos/ and served only through servePhoto() below; the rest are plain static assets.
 const PHOTO_LIBRARY = [
+  { file: "dsc05399", alt: "A long candlelit table set for dinner, seen through an arch under strings of lights", showsPeople: false },
   { file: "dsc05402", alt: "A place setting with a printed card on the plate, candles and glasses", showsPeople: false },
   { file: "dsc05394", alt: "The host plating baked pasta onto rows of white plates", showsPeople: false },
   { file: "dsc05418", alt: "Guests talking along the candlelit table under strung lights", showsPeople: true },
@@ -1463,8 +1464,11 @@ const PEOPLE = PHOTO_LIBRARY.filter((p) => p.showsPeople).map((p) => p.file);
 const FIXED_SLOTS = {
   nextTable: { label: "The Next Table", file: "dsc05431", substitute: "dsc05401" },
 };
-const PUBLIC_ALBUM_LIMIT = 8;
 const ALBUM_MAX = 12;
+const LATEST = 4; // Past dinners on the homepage: the newest published photos
+// Photos the homepage already shows in its own places (index.html: hero, host portrait, menu). Past dinners skips them,
+// and the fixed slots' current photos, so the page never repeats a shot; they still appear in the Photo Album.
+const ON_HOMEPAGE = new Set(["dsc05399", "dsc05389", "dsc05413"]);
 
 const eligible = (row, approved) => row.published && (!LIBRARY.get(row.file)?.showsPeople || approved.has(row.file));
 const photoOut = (file, extra = {}) => ({ file, path: LIBRARY.get(file).path, alt: LIBRARY.get(file).alt, ...extra });
@@ -1473,33 +1477,43 @@ const fixedOut = (approved) => Object.fromEntries(Object.entries(FIXED_SLOTS).ma
   return [slot, photoOut(use, { substitute: use !== s.file })];
 }));
 
-// Public: the first 8 eligible photos in album order, and what fills each fixed slot. No approval data leaves here.
-async function publicAlbum(sql) {
+// One public collection. The Photo Album shows every eligible photo in album order; Past dinners on the homepage shows
+// the LATEST most recently published of the same photos. published_at comes from db/public-album.sql; rows are read
+// whole (to_jsonb) so this also runs before that migration, when "most recent" falls back to album order.
+// No approval data or dates leave here.
+const ALBUM_ROWS = "select to_jsonb(a) as r from album_photos a order by position";
+export function publicPhotos(rows, approved) {
+  const photos = rows.filter((r) => eligible(r, approved));
+  const shown = new Set([...ON_HOMEPAGE, ...Object.values(fixedOut(approved)).map((p) => p.file)]);
+  const at = (r) => (r.published_at ? Date.parse(r.published_at) : -Infinity);
+  const latest = photos.filter((r) => !shown.has(r.file)).sort((x, y) => at(y) - at(x)).slice(0, LATEST).map((r) => r.file); // stable: ties keep album order
+  return { photos: photos.map((r) => ({ file: r.file, path: LIBRARY.get(r.file).path, caption: r.caption, alt: r.alt })), latest };
+}
+
+export async function publicAlbum(sql) {
   const [rows, perms] = await sql.transaction((tx) => [
-    tx.query("select file, caption, alt, published from album_photos order by position"),
+    tx.query(ALBUM_ROWS),
     tx.query("select file from photo_permissions where approved"),
   ]);
   const approved = new Set(perms.map((p) => p.file));
-  const photos = rows.filter((r) => eligible(r, approved)).slice(0, PUBLIC_ALBUM_LIMIT)
-    .map((r) => ({ file: r.file, path: LIBRARY.get(r.file).path, caption: r.caption, alt: r.alt }));
   const fixed = Object.fromEntries(Object.entries(fixedOut(approved)).map(([k, v]) => [k, { file: v.file, path: v.path, alt: v.alt }]));
-  return { photos, fixed };
+  return { ...publicPhotos(rows.map((x) => x.r), approved), fixed };
 }
 
 const albumState = (meta, rows, perms) => ({
   version: meta.version,
-  album: rows.map((r) => ({ file: r.file, caption: r.caption, alt: r.alt, published: r.published })),
+  album: rows.map((r) => ({ file: r.file, caption: r.caption, alt: r.alt, published: r.published, publishedAt: r.published_at ?? null })),
   permissions: Object.fromEntries(PEOPLE.map((f) => [f, perms.some((p) => p.file === f && p.approved)])),
-  library: PHOTO_LIBRARY, fixed: FIXED_SLOTS, publicLimit: PUBLIC_ALBUM_LIMIT, max: ALBUM_MAX,
+  library: PHOTO_LIBRARY, fixed: FIXED_SLOTS, latest: LATEST, onHomepage: [...ON_HOMEPAGE], max: ALBUM_MAX,
 });
 
-async function adminAlbum(sql) {
+export async function adminAlbum(sql) {
   const [[meta], rows, perms] = await sql.transaction((tx) => [
     tx.query("select version from album_meta where id"),
-    tx.query("select file, caption, alt, published from album_photos order by position"),
+    tx.query(ALBUM_ROWS),
     tx.query("select file, approved from photo_permissions"),
   ]);
-  return albumState(meta ?? { version: 0 }, rows, perms);
+  return albumState(meta ?? { version: 0 }, rows.map((x) => x.r), perms);
 }
 
 export function validateAlbum(b) {
@@ -1525,11 +1539,22 @@ export function validateAlbum(b) {
   return { version: b.version, photos, permissions };
 }
 
+// When each photo was published: kept from the stored row while it stays published, now when it is newly published,
+// cleared when it is unpublished.
+export const stampPublished = (prev, photos, now) => {
+  const was = new Map(prev.map((r) => [r.file, r]));
+  return photos.map((p) => ({ ...p, published_at: !p.published ? null : (was.get(p.file)?.published && was.get(p.file).published_at) || now }));
+};
+
 // Replace-all save, serialised on the album_meta row: a save names the version it was edited from, and only applies
 // if that is still current. The saved (or, on a conflict, the current) state is read back in the same transaction.
-async function saveAlbum(sql, body) {
+// The stored rows are read first for their publish dates; if another save lands in between, the version check refuses
+// this one. Rows are written through jsonb_populate_recordset, which leaves out published_at before the migration.
+export async function saveAlbum(sql, body) {
   const v = validateAlbum(body);
   if (v.error) return err(400, v.error);
+  const prev = (await sql.query(ALBUM_ROWS)).map((x) => x.r);
+  const photos = stampPublished(prev, v.photos, new Date().toISOString());
   const saveId = crypto.randomUUID();
   const mine = "exists (select 1 from album_meta where id and save_id = $1)";
   const res = await sql.transaction((tx) => [
@@ -1537,10 +1562,8 @@ async function saveAlbum(sql, body) {
     tx.query("update album_meta set version = version + 1, save_id = $2 where id and version = $1", [v.version, saveId]),
     tx.query(`delete from album_photos where ${mine}`, [saveId]),
     tx.query(
-      `insert into album_photos (position, file, caption, alt, published)
-       select position, file, caption, alt, published
-       from jsonb_to_recordset($2::jsonb) as p(position int, file text, caption text, alt text, published boolean) where ${mine}`,
-      [saveId, JSON.stringify(v.photos)]),
+      `insert into album_photos select * from jsonb_populate_recordset(null::album_photos, $2::jsonb) where ${mine}`,
+      [saveId, JSON.stringify(photos)]),
     tx.query(
       `insert into photo_permissions (file, approved, updated_at)
        select key, value::boolean, now() from jsonb_each_text($2::jsonb) where ${mine}
@@ -1548,10 +1571,10 @@ async function saveAlbum(sql, body) {
        where photo_permissions.approved is distinct from excluded.approved`,
       [saveId, JSON.stringify(v.permissions)]),
     tx.query("select version, save_id = $1 as saved from album_meta where id", [saveId]),
-    tx.query("select file, caption, alt, published from album_photos order by position"),
+    tx.query(ALBUM_ROWS),
     tx.query("select file, approved from photo_permissions"),
   ]);
-  const [meta] = res[5], state = albumState(meta, res[6], res[7]);
+  const [meta] = res[5], state = albumState(meta, res[6].map((x) => x.r), res[7]);
   if (!meta.saved) {
     return json({ error: "The album was changed somewhere else since you opened it. Reload the album to see the latest version, then make your changes again.", ...state }, 409);
   }
@@ -1561,11 +1584,11 @@ async function saveAlbum(sql, body) {
 // /photos/* — image files of photos with people. Served to anyone only while the photo's permission is approved,
 // and to the signed-in host as a private preview. Every variant (JPEG and each WebP width) goes through here.
 const PHOTO_FILE = /^\/photos\/(dsc\d{5})(?:-(?:480|800|1200))?\.(?:webp|jpg)$/;
-async function servePhoto(req, env, url) {
+export async function servePhoto(req, env, url, sql = neon(env.DATABASE_URL)) {
   const notFound = () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
   const file = url.pathname.match(PHOTO_FILE)?.[1];
   if (!file || !LIBRARY.get(file)?.showsPeople || !["GET", "HEAD"].includes(req.method)) return notFound();
-  const [perm] = await neon(env.DATABASE_URL).query("select approved from photo_permissions where file = $1", [file]);
+  const [perm] = await sql.query("select approved from photo_permissions where file = $1", [file]);
   let cache = "public, max-age=0, must-revalidate"; // revalidated each time, so a revoked permission takes effect at once
   if (!perm?.approved) {
     const user = await sessionUser(req, env);

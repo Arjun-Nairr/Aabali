@@ -3,14 +3,16 @@
 //        npm run db:setup -- --seed  (schema + dev dinners if none exist + sample menus for dev dinners without one)
 //        npm run db:setup -- --fixtures  (replace the development booking and payment fixtures, see below)
 //        npm run db:setup -- --album     (only db/album.sql: the photo album tables)
+//        npm run db:setup -- --public-album  (only db/public-album.sql: publish dates and the Photo Album's starting order)
 //        add --test to target TEST_DATABASE_URL (the disposable test branch) instead of DATABASE_URL
 import { readFileSync } from "node:fs";
 import { neon } from "@neondatabase/serverless";
 
 // The album migration is always its own step: refuse it with other changes before reading settings or connecting.
 const mixed = ["--seed", "--fixtures"].filter((f) => process.argv.includes(f));
-if (process.argv.includes("--album") && mixed.length) {
-  console.error(`--album runs alone: remove ${mixed.join(" and ")} (nothing was changed; no database was contacted).`);
+const alone = ["--album", "--public-album"].find((f) => process.argv.includes(f));
+if (alone && mixed.length) {
+  console.error(`${alone} runs alone: remove ${mixed.join(" and ")} (nothing was changed; no database was contacted).`);
   process.exit(1);
 }
 const vars = Object.fromEntries(
@@ -30,9 +32,12 @@ console.log(`Target: ${key} (${new URL(vars[key]).hostname.split(".")[0]})`);
 const statements = (file) => readFileSync(new URL(`../db/${file}`, import.meta.url), "utf8").replace(/--.*$/gm, "")
   .split("$$").map((part, i) => (i % 2 ? part : part.replaceAll(";", "\u0000"))).join("$$")
   .split("\u0000").map((s) => s.trim()).filter(Boolean);
-if (process.argv.includes("--album")) {
-  await sql.transaction((tx) => statements("album.sql").map((s) => tx.query(s)));
-  console.log("album.sql applied (one transaction).");
+if (alone) {
+  const file = alone === "--album" ? "album.sql" : "public-album.sql";
+  await sql.transaction((tx) => statements(file).map((s) => tx.query(s)));
+  console.log(`${file} applied (one transaction).`);
+  // Notices don't come back over HTTP, so show the album as it now stands.
+  if (alone === "--public-album") console.log("Album now:", (await sql.query("select file from album_photos order by position")).map((r) => r.file).join(", "));
 } else {
   for (const stmt of statements("schema.sql")) await sql.query(stmt);
   console.log("schema.sql applied.");

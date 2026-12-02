@@ -132,14 +132,28 @@ try {
   assert.ok(!JSON.stringify(p).includes("approved"), "public album exposes no approval data");
   console.log("✓ photo files: hidden (404, no-store) before approval and after revocation for every variant; served after approval; host can always preview; fixed slots switch to substitutes");
 
-  // 4. Eight eligible photos, in album order.
+  // 4. One public collection (needs db/public-album.sql): the Photo Album gets every eligible photo in album order;
+  // Past dinners gets the 4 most recently published, skipping photos the homepage already shows (hero, host portrait,
+  // menu, the fixed slot's photo). Unpublishing or revoking permission removes a photo from both.
   const twelve = ["dsc05402", "dsc05418", "dsc05394", "dsc05437", "dsc05420", "dsc05413", "dsc05410", "dsc05389", "dsc05401", "dsc05390", "dsc05384", "dsc05432"]
-    .map((file, i) => ({ file, caption: `c${i + 1}`, alt: file, published: file !== "dsc05413" })); // 05413 unpublished
+    .map((file, i) => ({ file, caption: `c${i + 1}`, alt: file, published: !["dsc05413", "dsc05390"].includes(file) })); // 05413, 05390 unpublished
   assert.equal((await save(twelve, { dsc05418: false, dsc05420: true, dsc05384: true, dsc05432: false })).status, 200);
   p = await pub();
-  assert.deepEqual(p.photos.map((x) => x.file), ["dsc05402", "dsc05394", "dsc05437", "dsc05420", "dsc05410", "dsc05389", "dsc05401", "dsc05390"],
-    "first 8 eligible in album order (skips unpublished 05413 and unapproved 05418/05432; 05384 is eligible but ninth)");
-  console.log("✓ public album: the first 8 eligible photos in album order; eligible photos beyond 8 are not shown");
+  const shown = ["dsc05402", "dsc05394", "dsc05437", "dsc05420", "dsc05410", "dsc05389", "dsc05401", "dsc05384"];
+  assert.deepEqual(p.photos.map((x) => x.file), shown, "every eligible photo in album order (skips unpublished 05413/05390 and unapproved 05418/05432)");
+  const fresh = ["dsc05394", "dsc05437", "dsc05420", "dsc05410"];
+  assert.deepEqual(p.latest, fresh, "photos published in one save share its date (album order); 05402, published in an earlier save, is older");
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.equal((await save(twelve.map((x) => ({ ...x, published: true })), { dsc05420: true, dsc05384: true })).status, 200); // publishes 05413, 05390
+  p = await pub();
+  assert.deepEqual(p.latest, ["dsc05390", ...fresh.slice(0, 3)], "a newly published photo leads Past dinners; the others keep their dates");
+  assert.ok(p.photos.some((x) => x.file === "dsc05413") && !p.latest.includes("dsc05413"), "the menu photo, newly published, is in the album but not repeated in Past dinners");
+  assert.ok(!p.latest.includes("dsc05389") && !p.latest.includes("dsc05401"), "nor the host portrait or the fixed slot's photo");
+  assert.equal((await save(twelve.map((x) => ({ ...x, published: x.file !== "dsc05402" })), { dsc05420: false, dsc05384: true })).status, 200);
+  p = await pub();
+  for (const gone of ["dsc05402", "dsc05420"]) assert.ok(!p.photos.some((x) => x.file === gone) && !p.latest.includes(gone), `${gone} left both pages`);
+  assert.ok(!JSON.stringify(p).includes("published"), "public album exposes no publish dates");
+  console.log("✓ public collection: the Photo Album shows every eligible photo in order; Past dinners the 4 newest; unpublishing or revoking permission removes a photo from both");
 
   // 5. Overlapping and stale saves: exactly one of two saves from the same version wins; the loser changes nothing.
   const v0 = (await album()).version;

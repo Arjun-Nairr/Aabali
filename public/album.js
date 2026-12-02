@@ -1,8 +1,8 @@
 // Private dinner photo album. Opens only from the booking's album link: /album#<token>. The token stays in the fragment
 // and goes to the API in a header, including for every image (fetched, then shown from memory), so no image has an
 // address that works without the link. Anyone holding the link shares the booking's one photo. Only approved photos
-// are shown; the holder's own submission appears as a status until the host approves it. Photos expire 30 days after
-// they're added.
+// are shown; the holder's own submission appears as a status until the host approves it. Each photo expires 30 days
+// after it is uploaded. Same night look and photo viewer (viewer.js) as the public Photo Album.
 const main = document.querySelector("#album");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const token = location.hash.slice(1);
@@ -24,32 +24,36 @@ const BLANK = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAA
 let view = null;
 const queue = []; // { id, name, blob, publicOk, state: waiting | preparing | sending | done | error, message, retry }
 
-const show = (title, html) => {
-  main.innerHTML = `<h1 tabindex="-1">${title}</h1>${html}`;
+const show = (title, html, eyebrow = "Your dinner album") => {
+  main.innerHTML = `<p class="eyebrow">${eyebrow}</p><h1 tabindex="-1">${title}</h1>${html}`;
   main.querySelector("h1").focus({ preventScroll: true });
 };
 const invalid = () => show("This album link isn’t valid",
-  `<p class="lede">Open the <strong>View or upload photos</strong> button in the email from A’abali after your dinner. If it still doesn’t work, contact us and quote the booking reference from that email.</p>`);
+  `<p class="lede">Open the <strong>View or upload photos</strong> button in the email from A’abali after your dinner. If it still doesn’t work, contact us and quote the booking reference from that email.</p>
+  <div class="pb-actions"><a class="btn btn-light btn-block" href="gallery">See the public Photo Album</a></div>`);
 
 async function load() {
   if (!token) return invalid();
   const r = await fetch("/api/photo-album", { headers, signal: AbortSignal.timeout(15000) }).catch(() => null);
   const v = r ? await r.json().catch(() => null) : null;
   if (r?.status === 404) return invalid();
-  if (r?.status === 410) return show("This album has closed", `<p class="lede">Photos stay in a dinner’s private album for 30 days after they’re added, so this album closed after ${esc(lastDay(v.viewingClose))}.</p>`);
+  if (r?.status === 410) return show("This album has closed", `<p class="pb-status">Closed</p><p class="lede">Each photo stays in a dinner’s private album for 30 days from the day it was uploaded, so this album closed after ${esc(lastDay(v.viewingClose))}.</p>
+    <div class="pb-actions"><a class="btn btn-light btn-block" href="gallery">See the public Photo Album</a></div>`);
   if (r?.status === 503) return show("Photo sharing isn’t open yet", `<p class="lede">Please try this link again later.</p>`);
   if (!r?.ok || !v) return show("We couldn’t open your album", `<p class="lede">It didn’t load this time. Please check your connection and try again.</p>
-    <button type="button" class="btn btn-ghost btn-block" style="margin-top:24px" onclick="load()">Try again</button>`);
+    <div class="pb-actions"><button type="button" class="btn btn-accent btn-block" onclick="load()">Try again</button></div>`);
   view = v;
   page();
 }
 
+// Outcome first: how many photos and whether you can still add yours; then your photo, then the album.
 function page() {
-  const v = view, left = Math.max(0, v.allowance.max - v.allowance.used);
-  show("Your dinner album", `
-    <p class="lede">From your A’abali dinner on ${esc(longDate(v.startsAt))}. Photos appear here once the host has added them, and stay for 30 days after they’re added.</p>
-    ${v.uploadsOpen ? `<section aria-labelledby="up-h">
-      <h2 id="up-h" class="label">Add your photo</h2>
+  const v = view, left = Math.max(0, v.allowance.max - v.allowance.used), n = v.album.length;
+  show(`${dubai.date(v.startsAt)}`, `
+    <p class="pb-status ${n ? "is-ok" : ""}">${n} ${n === 1 ? "photo" : "photos"} in the album${v.uploadsOpen && left ? " · you can add one" : ""}</p>
+    <p class="lede">From your A’abali dinner on ${esc(longDate(v.startsAt))}. Photos appear here once the host has added them. Each photo stays for 30 days from the day it was uploaded.</p>
+    ${v.uploadsOpen ? `<section class="pb-card" aria-labelledby="up-h">
+      <h2 id="up-h">Add your photo</h2>
       <p>${left ? `Your booking can share one photo. Anyone you share this link with shares the same one. You can add it until the end of ${esc(lastDay(v.uploadsClose))}.`
         : "Your booking has shared its photo. Thank you!"}</p>
       ${left && !v.storageRoom ? `<p class="fine"><strong>The album can’t take more photos right now.</strong> Please try again in a few days.</p>`
@@ -60,15 +64,15 @@ function page() {
         <span class="btn btn-accent btn-block" aria-hidden="true">Choose a photo</span><span class="visually-hidden">Choose a photo to add</span></label>` : ""}
       <ul class="queue" id="queue"></ul>
     </section>` : `<p class="fine">Uploads ended after ${esc(lastDay(v.uploadsClose))}. The album stays open to view until the end of ${esc(lastDay(v.viewingClose))}.</p>`}
-    ${v.mine.length ? `<section aria-labelledby="mine-h"><h2 id="mine-h" class="label">Your photo</h2>
-      <p class="fine">${MINE_NOTE[v.mine[0].status]}</p>
-      <ul class="grid">${v.mine.map((p) => `<li>${p.status === "approved" ? `<img src="${BLANK}" data-photo="${p.id}" alt="Your photo, in the album">` : `<span class="ph" aria-hidden="true"></span>`}
-        <small><span class="tag">${STATUS[p.status]}</span>${p.publicOk ? " · public use allowed" : ""} · kept until ${esc(longDate(p.expiresAt))}</small></li>`).join("")}</ul></section>` : ""}
-    <section aria-labelledby="album-h"><h2 id="album-h" class="label">The album · ${v.album.length} ${v.album.length === 1 ? "photo" : "photos"}</h2>
-      ${v.album.length ? `<ul class="grid">${v.album.map((p, i) => `<li><a href="#" data-open="${p.id}" aria-label="Open photo ${i + 1}"><img src="${BLANK}" data-photo="${p.id}" alt="Photo ${i + 1} from the dinner"></a></li>`).join("")}</ul>`
-        : `<p>No photos in the album yet. ${v.uploadsOpen ? "Photos you and others from the dinner add appear here once the host has looked at them." : ""}</p>`}
+    ${v.mine.length ? `<section class="pb-section" aria-labelledby="mine-h"><h2 id="mine-h">Your photo</h2>
+      <ul class="pb-mine-list">${v.mine.map((p) => `<li class="pb-mine"><div>${p.status === "approved" ? `<img src="${BLANK}" data-photo="${p.id}" alt="Your photo, in the album">` : `<span class="ph" aria-hidden="true"></span>`}</div>
+        <div><p><strong>${STATUS[p.status]}</strong>${p.publicOk ? " · public use allowed" : ""}</p><p class="fine">${MINE_NOTE[p.status]}</p>
+        <p class="fine">Kept until ${esc(longDate(p.expiresAt))}, 30 days after it was uploaded.</p></div></li>`).join("")}</ul></section>` : ""}
+    <section class="pb-section" aria-labelledby="album-h"><h2 id="album-h">The album</h2>
+      ${n ? `<ul class="pb-grid">${v.album.map((p, i) => `<li><button type="button" data-open="${i}" aria-label="Open photo ${i + 1} of ${n}"><img src="${BLANK}" data-photo="${p.id}" alt="Photo ${i + 1} from the dinner"></button></li>`).join("")}</ul>`
+        : `<p class="g-note">No photos in the album yet.${v.uploadsOpen ? " Photos you and others from the dinner add appear here once the host has looked at them." : ""}</p>`}
     </section>
-    <p class="fine" style="margin-top:32px">Private to this dinner (booking ${esc(v.reference)}).</p>`);
+    <p class="fine" style="margin-top:40px">Private to this dinner (booking ${esc(v.reference)}). Looking for more? <a href="gallery">See the public Photo Album</a>.</p>`);
   drawQueue();
   const input = main.querySelector("#files");
   if (input) input.onchange = () => { add([...input.files]); input.value = ""; };
@@ -110,22 +114,14 @@ main.addEventListener("click", async (e) => {
   const img = li.querySelector("img[data-photo]");
   const all = await Promise.all([...main.querySelectorAll(`img[data-photo="${img.dataset.photo}"]`)].map(fill));
   const ok = all.every(Boolean);
-  (ok ? li.querySelector("a, img") : li.querySelector("[data-reload]"))?.focus({ preventScroll: true });
+  (ok ? li.querySelector("button[data-open], img") : li.querySelector("[data-reload]"))?.focus({ preventScroll: true });
 });
-main.addEventListener("click", async (e) => {
-  const a = e.target.closest("[data-open]");
-  if (!a) return;
-  e.preventDefault();
-  const src = await image(a.dataset.open);
-  if (!src) return;
-  const d = document.createElement("div");
-  d.className = "viewer"; d.setAttribute("role", "dialog"); d.setAttribute("aria-label", "Photo");
-  d.innerHTML = `<img src="${src}" alt=""><button type="button" class="btn btn-light">Close</button>`;
-  const close = () => { d.remove(); a.focus(); };
-  d.onclick = (ev) => { if (ev.target === d || ev.target.tagName === "BUTTON") close(); };
-  d.onkeydown = (ev) => { if (ev.key === "Escape") close(); };
-  document.body.append(d);
-  d.querySelector("button").focus();
+// The viewer (viewer.js), as on the public Photo Album: each photo through the API with the link's header.
+const viewer = photoViewer({ count: () => view.album.length, src: (i) => image(view.album[i].id), alt: (i) => `Photo ${i + 1} from the dinner`,
+  opener: (i) => main.querySelector(`[data-open="${i}"]`) });
+main.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-open]");
+  if (b) viewer.open(Number(b.dataset.open));
 });
 
 function add(files) {

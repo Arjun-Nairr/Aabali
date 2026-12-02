@@ -1,4 +1,4 @@
-// Homepage: The Next Table, the setting's venue, the menu and the upcoming list all come from /api/dinners (Neon).
+// Homepage: The Next Table, the menu and the upcoming list all come from /api/dinners (Neon).
 // The Next Table leads with the next dinner that still has seats.
 const f = (k) => document.querySelector(`[data-f="${k}"]`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -45,13 +45,16 @@ function menu(d) {
   f("menu-empty").hidden = d.menu.length > 0;
 }
 
-function dates(list) {
+// Every upcoming dinner: the date numeral (as in checkout's dinner card), the day, time and place, the seat meter (as in
+// The Next Table) and Reserve. The dinner featured in The Next Table is marked, so the list reads as "this one, then these".
+function dates(list, next) {
   f("dates").innerHTML = list.map((d) => `<li class="date-row${d.seatsLeft ? "" : " is-sold"}">
-      <div><strong>${d.date}</strong><span>${d.time} Dubai time · ${esc(d.venue)}</span></div>
-      <div class="date-row-meta">
-        <span>${d.seatsLeft ? `${aed(d.priceFils)} · ${seatsText(d.seatsLeft)} left` : "Sold out"}</span>
-        ${d.seatsLeft ? `<a class="btn btn-ghost" href="${reserveUrl(d)}" data-checkout data-short aria-label="Reserve seats for ${d.date}">Reserve</a>` : ""}
-      </div>
+      <span class="date-day" aria-hidden="true">${dubai.day(d.startsAt)}</span>
+      <div class="date-main"><strong>${d.date}${d === next ? ` <span class="date-tag">Next table</span>` : ""}</strong>
+        <span>${d.time} Dubai time · ${esc(d.venue)}</span>
+        <span class="date-seats">${d.seatsLeft ? `<span class="nt-meter" aria-hidden="true"><span style="width: ${Math.round((1 - d.seatsLeft / d.capacity) * 100)}%"></span></span>
+          ${seatsText(d.seatsLeft)} left · ${aed(d.priceFils)}` : "Sold out"}</span></div>
+      ${d.seatsLeft ? `<a class="btn ${d === next ? "btn-accent" : "btn-ghost"}" href="${reserveUrl(d)}" data-checkout data-short aria-label="Reserve seats for ${d.date}">Reserve</a>` : ""}
     </li>`).join("");
   f("dates-empty").hidden = list.length > 0;
 }
@@ -74,13 +77,13 @@ const returning = ["#dates", "#next-table"].includes(location.hash);
 if (returning) history.scrollRestoration = "manual";
 const returnTo = () => { if (returning) document.querySelector(location.hash).scrollIntoView({ behavior: "instant" }); };
 
-// "The evening": the host's album, as published (the API already leaves out photos awaiting guest/team permission).
-const FRAME_CROP = { dsc05402: "50% 45%", dsc05394: "50% 55%", dsc05418: "50% 62%", dsc05437: "50% 60%" };
-const LANDSCAPE = new Set(["dsc05384"]);
+// Past dinners: the newest photos of the public Photo Album (/api/album `latest`, at most four, newest first), dealt as
+// prints ahead of the place card. The album already leaves out unpublished photos and those awaiting permission.
+const CROP = { dsc05410: "50% 30%", dsc05402: "50% 45%", dsc05394: "50% 55%", dsc05437: "50% 60%" };
 const srcset = (path) => [480, 800, 1200].map((w) => `${path}-${w}.webp ${w}w`).join(", ");
 fetch("/api/album")
   .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Album request failed (${r.status})`))))
-  .then(({ photos, fixed }) => {
+  .then(({ photos, latest, fixed }) => {
     // Fixed photos: the server picks the approved original or its substitute; lazy loading and sizes are kept.
     for (const [slot, p] of Object.entries(fixed)) {
       const img = document.querySelector(`[data-slot="${slot}"]`);
@@ -88,31 +91,26 @@ fetch("/api/album")
       Object.assign(img, { alt: p.alt, srcset: srcset(p.path), src: `${p.path}.jpg` });
       img.hidden = false;
     }
-    if (!photos.length) return; // "The evening" stays hidden
-    const ol = f("frames");
-    ol.style.setProperty("--n", photos.length);
-    ol.innerHTML = photos.map((p, i) => `<li class="frame" style="--i: ${i}">
-        <img src="${p.path}.jpg" srcset="${srcset(p.path)}"
-             sizes="(min-width: 900px) 72vw, ${LANDSCAPE.has(p.file) ? "max(90vw, 108vh)" : "max(90vw, 48vh)"}"
-             alt="${esc(p.alt)}" loading="lazy" style="object-position: ${FRAME_CROP[p.file] ?? "50% 50%"}">
-        ${p.caption ? `<p><span class="frame-no">${String(i + 1).padStart(2, "0")}</span> ${esc(p.caption)}</p>` : ""}
-      </li>`).join("");
-    f("evening").hidden = false;
+    const prints = latest.map((file) => photos.find((p) => p.file === file));
+    if (!prints.length) return; // Past dinners stays hidden
+    const deal = f("deal");
+    deal.dataset.n = prints.length;
+    deal.insertAdjacentHTML("afterbegin", prints.map((p) => `<span class="print"><img src="${p.path}.jpg" srcset="${srcset(p.path)}"
+        sizes="(min-width: 700px) min(21vw, 252px), 50vw" alt="${esc(p.alt)}" loading="lazy" style="object-position: ${CROP[p.file] ?? "50% 50%"}"></span>`).join(""));
+    f("past").hidden = false;
   })
   .catch((e) => console.error(e)); // the rest of the page doesn't depend on the album
 
 loadDinners()
   .then((list) => {
-    dates(list);
     const next = list.find((d) => d.seatsLeft > 0);
+    dates(list, next);
     if (next) nextTable(next);
     else if (list.length) noTable("Every upcoming dinner is sold out.", "New dates are added here as soon as they open. The dates below show what is coming up.");
     else noTable("No dinners are open for booking right now.", "New dates are added here as soon as they open.");
     const shown = next ?? list[0];
-    if (shown) {
-      f("setting-venue").textContent = shown.venue;
-      menu(shown);
-    } else noMenu("The menu is shared when the next dinner is announced.");
+    if (shown) menu(shown);
+    else noMenu("The menu is shared when the next dinner is announced.");
     returnTo();
   })
   .catch((e) => {

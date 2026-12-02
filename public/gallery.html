@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="home.css">
   <link rel="stylesheet" href="gallery.css">
 </head>
-<!-- Public Photo Album. The photos are listed in gallery.js (PHOTOS); the grid and the viewer are built from that list. -->
+<!-- Public Photo Album: the host's published photos (/api/album), then the next dinner. Built by gallery.js. -->
 <body class="home gallery">
   <header class="site-header">
     <a href="./" class="brand"><img src="assets/logo-lockup-white.png" alt="A’abali Supper Club" width="613" height="382"></a>
@@ -27,14 +27,31 @@
 
   <main class="g-main">
     <h1>Photo Album</h1>
+    <p class="g-intro">From past dinners at the long table: setting up, the kitchen and what came out of it.</p>
     <ul class="g-grid" aria-label="Photos from past dinners"></ul>
+    <p class="g-note" role="status" hidden></p>
+
+    <!-- The way on from browsing: the next dinner with seats (gallery.js), or the homepage's dates list. -->
+    <section class="g-next" aria-labelledby="g-next-heading">
+      <img src="assets/logomark.png" alt="" width="44">
+      <p class="eyebrow eyebrow-light">The next table</p>
+      <h2 id="g-next-heading" data-f="next-date">Take a seat at the next one.</h2>
+      <p class="g-next-meta" data-f="next-meta" hidden></p>
+      <a class="btn btn-accent" data-f="next-cta" href="./#dates">See dinner dates</a>
+    </section>
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-grid">
-      <img src="assets/logomark.png" alt="" width="40">
-      <p>A’abali Supper Club · Dubai</p>
-      <a href="/admin/">Host sign-in</a>
+      <a href="./" class="footer-brand"><img src="assets/logomark.png" alt="" width="40"><span>A’abali Supper Club</span></a>
+      <p class="footer-line">One long table in Dubai.</p>
+      <nav class="footer-nav" aria-label="More from A’abali">
+        <a href="./#next-table">Next dinner</a>
+        <a href="./#dates">Dinner dates</a>
+        <a href="gallery">Photo Album</a>
+        <a href="./#questions">FAQs</a>
+      </nav>
+      <a class="footer-host" href="/admin/">Host sign-in</a>
     </div>
   </footer>
 
@@ -46,6 +63,8 @@
     <button type="button" class="viewer-btn viewer-close" data-close aria-label="Close" autofocus>×</button>
   </dialog>
 
+  <script src="data.js"></script>
+  <script src="viewer.js"></script>
   <script src="gallery.js"></script>
 </body>
 </html>

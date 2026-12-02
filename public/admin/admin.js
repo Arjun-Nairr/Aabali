@@ -903,9 +903,10 @@ $("#menu-form").addEventListener("submit", async (e) => {
 });
 
 // ---- Photo album (Ticket 05) ----
-// The public sees the first `publicLimit` eligible photos in album order: published, and with permission when the
-// photo shows guests or team members. Permission is per photo and also covers the fixed homepage photos.
-let album = null;            // { version, library, fixed, publicLimit, max }
+// One public collection: the Photo Album page shows every eligible photo in album order (published, and with
+// permission when the photo shows guests or team members); Past dinners on the homepage shows the `latest` most
+// recently published of them. Permission is per photo and also covers the fixed homepage photos.
+let album = null;            // { version, library, fixed, latest, max }
 let albumDraft = [], permDraft = {};
 const libFor = (file) => album.library.find((l) => l.file === file);
 const thumb = (file) => `${libFor(file).path}-480.webp`; // photos with people load through the host's private preview
@@ -935,16 +936,19 @@ function applyAlbum(state) {
   drawAlbum();
 }
 
+// Same rule as the Worker (publicPhotos, stampPublished): a photo keeps its publish date while it stays published and
+// counts as newest when it is newly published; ties keep album order.
 function albumStatuses() {
-  let shown = 0;
+  const saved = new Map(album.album.map((p) => [p.file, p])), dated = album.album.some((p) => p.publishedAt);
+  const when = (p) => { const s = saved.get(p.file); return s?.published ? (s.publishedAt ? Date.parse(s.publishedAt) : -Infinity) : dated ? Infinity : -Infinity; };
+  const onPage = new Set([...album.onHomepage, ...Object.values(album.fixed).map((s) => (permDraft[s.file] ? s.file : s.substitute))]);
+  const eligible = albumDraft.filter((p) => p.published && (!libFor(p.file).showsPeople || permDraft[p.file]));
+  const newest = new Set(eligible.filter((p) => !onPage.has(p.file)).sort((a, b) => when(b) - when(a)).slice(0, album.latest).map((p) => p.file));
   return albumDraft.map((p) => {
-    const people = libFor(p.file).showsPeople;
     if (!p.published) return ["is-hidden", "Hidden: not published"];
-    if (people && !permDraft[p.file]) return ["is-hidden", "Hidden: guest or team permission not confirmed"];
-    shown++;
-    return shown <= album.publicLimit
-      ? ["is-public", `Shown on the homepage (${shown} of ${album.publicLimit})`]
-      : ["is-over", `Eligible, but not shown: only the first ${album.publicLimit} eligible photos appear`];
+    if (libFor(p.file).showsPeople && !permDraft[p.file]) return ["is-hidden", "Hidden: guest or team permission not confirmed"];
+    if (newest.has(p.file)) return ["is-public", `In the Photo Album, and in Past dinners on the homepage (one of the ${album.latest} newest)`];
+    return ["is-public", onPage.has(p.file) ? "In the Photo Album (the homepage already shows it elsewhere, so not in Past dinners)" : "In the Photo Album"];
   });
 }
 
@@ -969,7 +973,7 @@ function drawAlbum() {
         <label class="check"><input type="checkbox" data-perm="${p.file}" ${permDraft[p.file] ? "checked" : ""}> Their permission to publish is confirmed</label>` : ""}
       </div>
     </li>`;
-  }).join("") || `<li class="fine">The album is empty. “The evening” is hidden on the homepage until a photo is eligible.</li>`;
+  }).join("") || `<li class="fine">The album is empty. The Photo Album page says so, and Past dinners is hidden on the homepage until a photo is public.</li>`;
 
   // Fixed homepage photos that show guests: original while approved, substitute otherwise.
   $("#fixed-rows").innerHTML = Object.values(album.fixed).map((s) => `<li class="album-row">

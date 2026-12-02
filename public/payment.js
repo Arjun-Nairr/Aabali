@@ -19,8 +19,9 @@ const main = document.querySelector("#result");
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 let polls = 0, endsAt = 0, timer = 0;
 
-function show(title, html, focus = true) {
-  main.innerHTML = `<h1 tabindex="-1">${title}</h1>${html}`;
+// Every state leads with its outcome: an eyebrow, the heading and a status line; then the one next action.
+function show(title, html, focus = true, eyebrow = "Your booking") {
+  main.innerHTML = `<p class="eyebrow">${eyebrow}</p><h1 tabindex="-1">${title}</h1>${html}`;
   if (focus) main.querySelector("h1").focus({ preventScroll: true });
 }
 const seatsText = (n) => `${n} ${n === 1 ? "seat" : "seats"}`;
@@ -32,7 +33,8 @@ const left = () => {
 async function check() {
   if (!token) {
     return show("We can’t show this booking here",
-      `<p class="lede">Open this page in the same browser tab you used to book. If you paid, your booking is still processed.</p>`);
+      `<p class="lede">Open this page in the same browser tab you used to book. If you paid, your booking is still processed, and we email your confirmation.</p>
+      <div class="pb-actions"><a class="btn btn-ghost btn-block" href="./">Back to the homepage</a></div>`);
   }
   const r = await fetch(`/api/holds/${bookingId}/payment`, { headers: { "x-hold-token": token } }).catch(() => null);
   const b = r ? await r.json().catch(() => ({})) : {};
@@ -40,13 +42,15 @@ async function check() {
   // fresh check. Nothing here starts a payment.
   if (!r || r.status >= 500) {
     clearInterval(timer);
-    show("We couldn’t check your payment", `<p class="lede">We couldn’t reach A’abali just now, so we can’t tell you whether your payment went through. Nothing has changed with your booking because of this. Check your connection and try again.</p>
-      <button type="button" class="btn btn-accent btn-block" id="again" style="margin-top:24px">Check again</button>
-      <p class="fine">If you paid, you’ll also get a confirmation email once the payment is confirmed.</p>`);
+    show("We couldn’t check your payment", `<p class="pb-status">Status unknown</p>
+      <p class="lede">We couldn’t reach A’abali just now, so we can’t tell you whether your payment went through. Nothing has changed with your booking because of this. Check your connection and try again.</p>
+      <div class="pb-actions"><button type="button" class="btn btn-accent btn-block" id="again">Check again</button></div>
+      <p class="fine">If you paid, you’ll also get a confirmation email once the payment is confirmed.</p>`, true, "Connection lost");
     document.querySelector("#again").onclick = () => { polls = 0; check(); };
     return;
   }
-  if (!r.ok) return show("We can’t find this booking", `<p class="lede">${esc(b.error ?? "Please try again.")}</p>`);
+  if (!r.ok) return show("We can’t find this booking", `<p class="lede">${esc(b.error ?? "Please try again.")}</p>
+    <div class="pb-actions"><a class="btn btn-ghost btn-block" href="./">Back to the homepage</a></div>`);
   if (["confirmed", "cancelled", "unconfirmed", "expired"].includes(b.outcome)) settled();
   render(b);
 }
@@ -60,8 +64,10 @@ function render(b) {
   clearInterval(timer);
   const when = `${dubai.date(b.startsAt)} at ${dubai.time(b.startsAt)}`;
   const what = `${seatsText(b.seats)} at ${esc(b.venue)} on ${when}`;
-  const retry = `<button type="button" class="btn btn-accent btn-block" id="retry" style="margin-top:24px">Try the payment again</button>`;
-  const again = `<a class="btn btn-accent btn-block" style="margin-top:24px" href="checkout.html?dinner=${b.dinnerId}">Start a new booking</a>`;
+  const card = (rows, opts) => ticket(b.startsAt, esc(b.venue), [["Seats", seatsText(b.seats)], ...rows], opts);
+  const home = `<a class="btn btn-ghost btn-block" href="./">Back to the homepage</a>`;
+  const retry = `<button type="button" class="btn btn-accent btn-block" id="retry">Try the payment again</button>`;
+  const again = `<a class="btn btn-accent btn-block" href="checkout.html?dinner=${b.dinnerId}">Start a new booking</a>`;
   const first = polls === 0;
   // Ziina can send the buyer back a moment before it reports the payment, so keep checking briefly after "success".
   const waiting = b.outcome === "pending" || (b.outcome === "unpaid" && result === "success");
@@ -69,23 +75,30 @@ function render(b) {
   const stopped = waiting && polls > 30; // 30 checks (a minute or two); after that the buyer checks again themselves
 
   if (b.outcome === "confirmed") {
-    show("Your booking is confirmed", `<p class="lede">${what}. Paid ${aed(b.totalFils)}.</p>
-      <dl class="facts"><div><dt>Reference</dt><dd>${esc(b.reference)}</dd></div></dl>
-      <div class="rv"><h2>What happens next</h2>
-        <p>We’re emailing your confirmation now, with a private link to <strong>Manage your booking</strong>. The exact address and parking details are on that page; your reminder the day before dinner repeats them.</p>
-        <p>${new Date(b.cancelBy) > Date.now() ? `To cancel for a refund, use that page by ${dubai.date(b.cancelBy)} at ${dubai.time(b.cancelBy)} (Dubai time).`
-          : "Cancellation for a refund closes seven days before dinner, so this booking can no longer be cancelled for a refund."}</p></div>
-      <a class="btn btn-ghost btn-block" style="margin-top:24px" href="./">Back to the homepage</a>`);
+    show("Your booking is confirmed", `<p class="pb-status is-ok">Paid ${aed(b.totalFils)} · ${seatsText(b.seats)}</p>
+      ${card([["Reference", esc(b.reference)], ["Paid", aed(b.totalFils)]])}
+      <section class="pb-card"><h2>What happens next</h2><ol class="next-steps">
+        <li><span>We’re emailing your confirmation now, with a private link to <strong>Manage your booking</strong>.</span></li>
+        <li><span>The exact address and parking details are on that page.</span></li>
+        <li><span>Your reminder the day before dinner repeats them.</span></li></ol>
+        <p class="fine">${new Date(b.cancelBy) > Date.now() ? `To cancel for a refund, use that page by ${dubai.date(b.cancelBy)} at ${dubai.time(b.cancelBy)} (Dubai time).`
+          : "Cancellation for a refund closes seven days before dinner, so this booking can no longer be cancelled for a refund."}</p></section>
+      <div class="pb-actions">${home}</div>`, true, "See you at the table");
   } else if (stopped) {
-    show("Your payment is still processing", `<p class="lede">Ziina hasn’t confirmed your payment yet, and this page has stopped checking by itself. Check again in a moment. You can also close it: your booking is confirmed as soon as Ziina confirms the payment, and we email your confirmation.</p>
-      <button type="button" class="btn btn-accent btn-block" id="again" style="margin-top:24px">Check again</button>`);
+    show("Your payment is still processing", `<p class="pb-status is-wait">Waiting for Ziina</p>
+      <p class="lede">Ziina hasn’t confirmed your payment yet, and this page has stopped checking by itself. Check again in a moment. You can also close it: your booking is confirmed as soon as Ziina confirms the payment, and we email your confirmation.</p>
+      <div class="pb-actions"><button type="button" class="btn btn-accent btn-block" id="again">Check again</button></div>${card([])}`, true, "Payment");
     document.querySelector("#again").onclick = () => { polls = 0; check(); };
   } else if (waiting) {
-    show("Your payment is processing", `<p class="lede">This page updates by itself. You can also close it: your booking is confirmed as soon as Ziina confirms the payment.</p>`, first);
+    show("Your payment is processing", `<p class="pb-status is-wait">Checking with Ziina…</p>
+      <p class="lede">This page updates by itself. You can also close it: your booking is confirmed as soon as Ziina confirms the payment.</p>${card([])}`, first, "Payment");
   } else if (b.outcome === "unpaid" || b.outcome === "failed") {
     endsAt = Date.now() + b.secondsLeft * 1000;
     show(b.outcome === "failed" ? "Your payment didn’t go through" : "Your payment wasn’t completed",
-      `<p class="lede">No booking was made and you haven’t been charged. Your ${seatsText(b.seats)} on ${when} are still held for <strong id="left">${left()}</strong>.</p>${retry}`);
+      `<p class="pb-status is-off">Not booked · not charged</p>
+      <p class="lede">No booking was made and you haven’t been charged. Your ${seatsText(b.seats)} on ${when} are still held.</p>
+      <p class="hold-left"><strong id="left">${left()}</strong><span>left on your hold</span></p>
+      <div class="pb-actions">${retry}</div>${card([])}`, true, "Payment");
     timer = setInterval(() => {
       if (Date.now() >= endsAt) return check();
       document.querySelector("#left").textContent = left();
@@ -93,17 +106,20 @@ function render(b) {
     document.querySelector("#retry").onclick = pay;
   } else if (b.outcome === "cancelled") {
     const refund = b.refund && REFUND_TEXT[b.refund.status]?.(aed(b.refund.amountFils));
-    show("This booking was cancelled", `<p class="lede">Your booking for ${what} was cancelled on ${dubai.date(b.cancelledAt)}. The seats went back on sale.${refund ? ` ${refund}` : ""}</p>
-      <dl class="facts"><div><dt>Reference</dt><dd>${esc(b.reference)}</dd></div></dl>
+    show("This booking was cancelled", `<p class="pb-status is-off">Cancelled on ${dubai.date(b.cancelledAt)}</p>
+      <p class="lede">Your booking for ${what} was cancelled. The seats went back on sale.${refund ? ` ${refund}` : ""}</p>
+      ${card([["Reference", esc(b.reference)]], { past: true })}
       <p class="fine">For the latest refund status, open Manage your booking from your confirmation email.</p>
-      <a class="btn btn-ghost btn-block" style="margin-top:24px" href="./">Back to the homepage</a>`);
+      <div class="pb-actions">${home}</div>`, true, "Cancelled");
   } else if (b.outcome === "unconfirmed") {
     // The reason and the amount charged aren't known for certain here (a different amount, a released hold, seats gone),
     // so the message stays neutral. The host sees the payment under Needs attention for refund review.
-    show("We couldn’t confirm your booking", `<p class="lede">Ziina reported a payment, and your booking couldn’t be confirmed. The host will review the payment and follow up about the refund.</p>
-      <a class="btn btn-ghost btn-block" style="margin-top:24px" href="./">Back to the homepage</a>`);
+    show("We couldn’t confirm your booking", `<p class="pb-status is-wait">With the host for review</p>
+      <p class="lede">Ziina reported a payment, and your booking couldn’t be confirmed. The host will review the payment and follow up about the refund.</p>
+      <div class="pb-actions">${home}</div>`, true, "Payment");
   } else {
-    show("Your seat hold has ended", `<p class="lede">No payment was taken for this hold and the seats went back on sale.</p>${again}`);
+    show("Your seat hold has ended", `<p class="pb-status">Not booked · not charged</p>
+      <p class="lede">No payment was taken for this hold and the seats went back on sale.</p><div class="pb-actions">${again}</div>`, true, "Hold ended");
   }
 }
 
@@ -123,4 +139,6 @@ async function pay(e) {
   document.querySelector("#pay-error").focus();
 }
 
+// The test-mode line shows only while payments really run in Ziina test mode (as in checkout).
+loadConfig().then((c) => { for (const el of document.querySelectorAll("[data-pay-on]")) el.hidden = c.payments !== true; });
 check();

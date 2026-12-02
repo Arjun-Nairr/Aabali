@@ -9,7 +9,10 @@
   "assets": {
     "directory": "public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/photos/*"]
+    "run_worker_first": ["/api/*", "/photos/*"],
+    // Unknown addresses get public/404.html with HTTP 404. /api/* and /photos/* still reach the Worker and keep their
+    // own errors (JSON for the API, plain 404 for withheld photos).
+    "not_found_handling": "404-page"
   },
   "observability": { "enabled": true },
   // Audit #5: seat holds per client address (see holdRateLimited in src/worker.js). Generous enough for a guest who

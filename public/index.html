@@ -83,29 +83,17 @@
       </div>
     </section>
 
-    <!-- 4 · The setting: the long table: dominant, dark -->
-    <section class="long-table" aria-labelledby="table-heading">
-      <img class="long-table-photo" src="assets/dsc05410.jpg" srcset="assets/dsc05410-480.webp 480w, assets/dsc05410-800.webp 800w, assets/dsc05410-1200.webp 1200w" sizes="max(100vw, 79vh)" alt="The long dinner table under strung lights, candles lit before guests arrive" loading="lazy">
-      <div class="long-table-copy">
-        <h2 id="table-heading">The table runs <em>the length of the room.</em></h2>
-        <div class="long-table-text">
-          <p class="eyebrow eyebrow-light" data-f="setting-venue">Dubai</p>
-          <p>Everyone sits along the same table under strung lights, so you may find yourself next to someone new. Once you’ve booked, the exact address, arrival time, parking and access details are on your private booking page, and the reminder the day before dinner repeats them.</p>
-        </div>
-      </div>
+    <!-- 4 · Past dinners: the newest photos from the public Photo Album lie on the night table as prints, with an arched
+         place card that opens the album. The whole spread is one link. Filled by home.js from /api/album; hidden while
+         the album has no public photo. -->
+    <section class="past" aria-labelledby="past-heading" data-f="past" hidden>
+      <h2 id="past-heading">Past dinners</h2>
+      <a class="deal" href="gallery" data-f="deal" aria-label="View Photo Album: photos from past dinners">
+        <span class="place-card"><img src="assets/logomark.png" alt="" width="40"><span class="place-kicker">More from the table</span><span class="place-label">View Photo Album <span aria-hidden="true">→</span></span></span>
+      </a>
     </section>
 
-    <!-- 5 · The evening: a short photo sequence that stacks as you scroll -->
-    <section id="evening" class="evening" aria-labelledby="evening-heading" data-f="evening" hidden>
-      <div class="evening-intro">
-        <p class="eyebrow eyebrow-light">The evening</p>
-        <h2 id="evening-heading">From the first candle <em>to the last plate.</em></h2>
-      </div>
-      <!-- Filled from the host's photo album (/api/album): published photos, with guest/team permission where needed. -->
-      <ol class="frames" data-f="frames"></ol>
-    </section>
-
-    <!-- 6 · The menu: typographic list against a bleeding food photo -->
+    <!-- 5 · The menu: typographic list against a bleeding food photo -->
     <section id="menu" class="menu" aria-labelledby="menu-heading">
       <figure class="menu-photo">
         <img src="assets/dsc05413.jpg" srcset="assets/dsc05413-480.webp 480w, assets/dsc05413-800.webp 800w, assets/dsc05413-1200.webp 1200w" sizes="(min-width: 900px) max(49vw, 61vh), max(100vw, 47vh)" alt="Rows of plates of stuffed vine leaves with lemon and pomegranate" loading="lazy">
@@ -164,9 +152,15 @@
 
   <footer class="site-footer">
     <div class="wrap footer-grid">
-      <img src="assets/logomark.png" alt="" width="40">
-      <p>A’abali Supper Club · Dubai</p>
-      <a href="/admin/">Host sign-in</a>
+      <a href="./" class="footer-brand"><img src="assets/logomark.png" alt="" width="40"><span>A’abali Supper Club</span></a>
+      <p class="footer-line">One long table in Dubai.</p>
+      <nav class="footer-nav" aria-label="More from A’abali">
+        <a href="./#next-table">Next dinner</a>
+        <a href="./#dates">Dinner dates</a>
+        <a href="gallery">Photo Album</a>
+        <a href="./#questions">FAQs</a>
+      </nav>
+      <a class="footer-host" href="/admin/">Host sign-in</a>
     </div>
   </footer>
 

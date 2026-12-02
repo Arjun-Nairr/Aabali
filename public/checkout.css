@@ -1,5 +1,5 @@
-/* Checkout (owner-approved concept, Ticket 12 correction block). Loaded only by checkout.html, on top of styles.css,
-   so the receipt and Manage Booking pages keep their own look. Same tokens as the homepage: cream surface, near-black
+/* Checkout (owner-approved concept, Ticket 12 correction block). Loaded only by checkout.html, on top of styles.css;
+   the after-booking pages share its look through guest.css. Same tokens as the homepage: cream surface, near-black
    ink, A’abali red for the one action and selected states. Fraunces only for page headings, the small italic eyebrow
    and the date numeral; Nunito for everything else. Layout: phone first (dinner strip on top, total and action fixed
    at the bottom); from 1,000 px the dinner card sits beside the step and carries the total and the action. */
