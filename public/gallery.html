@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Photo Album · A’abali Supper Club</title>
+  <meta name="description" content="Photographs from past A’abali dinners in Dubai: the long table, the kitchen and the food.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..800,100;1,9..144,300..800,100&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="home.css">
+  <link rel="stylesheet" href="gallery.css">
+</head>
+<!-- Public Photo Album. The photos are listed in gallery.js (PHOTOS); the grid and the viewer are built from that list. -->
+<body class="home gallery">
+  <header class="site-header">
+    <a href="./" class="brand"><img src="assets/logo-lockup-white.png" alt="A’abali Supper Club" width="613" height="382"></a>
+    <nav class="site-nav" aria-label="Sections">
+      <a href="./#menu">Menu</a>
+      <a href="./#dates">Dates</a>
+      <a href="./#questions">FAQs</a>
+      <a href="gallery" aria-current="page">Photo Album</a>
+    </nav>
+    <a href="./#next-table" class="header-link">Book a seat</a>
+  </header>
+
+  <main class="g-main">
+    <h1>Photo Album</h1>
+    <ul class="g-grid" aria-label="Photos from past dinners"></ul>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <img src="assets/logomark.png" alt="" width="40">
+      <p>A’abali Supper Club · Dubai</p>
+      <a href="/admin/">Host sign-in</a>
+    </div>
+  </footer>
+
+  <dialog class="viewer" aria-label="Photo viewer">
+    <img alt="">
+    <p class="viewer-count" aria-live="polite"></p>
+    <button type="button" class="viewer-btn viewer-prev" data-step="-1" aria-label="Previous photo">‹</button>
+    <button type="button" class="viewer-btn viewer-next" data-step="1" aria-label="Next photo">›</button>
+    <button type="button" class="viewer-btn viewer-close" data-close aria-label="Close" autofocus>×</button>
+  </dialog>
+
+  <script src="gallery.js"></script>
+</body>
+</html>

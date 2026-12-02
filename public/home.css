@@ -19,11 +19,26 @@
 .site-header { position: absolute; z-index: 5; inset: 0 0 auto; display: flex; align-items: center; gap: 16px; padding: 16px var(--gutter); }
 .brand img { width: 84px; height: auto; }
 .site-nav { display: flex; gap: 16px; margin-left: auto; }
-.site-nav a, .header-link { color: #fff; font-weight: 700; font-size: 15px; text-decoration: none; padding: 12px 0; }
-.header-link { display: none; }
+/* Every header link has the same box, so all labels share one baseline; labels never break. */
+.site-nav a, .header-link { color: #fff; font-weight: 700; font-size: 15px; text-decoration: none; padding: 12px 0; white-space: nowrap; }
 .site-nav a:hover { text-decoration: underline; text-underline-offset: 5px; }
-.header-link { margin-left: auto; border-bottom: 1px solid rgb(255 255 255 / .7); padding-bottom: 6px; }
-.header-link:hover { border-bottom-color: #fff; }
+/* The page you're on: the red selected-state mark (styles.css), so it never reads as the booking cue below. */
+.site-nav a[aria-current="page"] { text-decoration: underline 2px var(--accent); text-underline-offset: 6px; }
+/* Book a seat: shown from laptop width. Its standing underline is the booking cue, drawn as a text decoration (lower
+   than the hover underline) so it doesn't move the text. */
+.header-link { display: none; text-decoration: underline 1px rgb(255 255 255 / .7); text-underline-offset: 9px; }
+.header-link:hover { text-decoration-color: #fff; }
+/* Phones: the logo and four links share one line, a little tighter below 420 px. Below 360 px they no longer fit:
+   the logo sits on its own line and the four links spread across the row beneath it. */
+@media (max-width: 419px) {
+  .site-nav { gap: 12px; }
+  .site-nav a { font-size: 14px; }
+  .brand img { width: 72px; }
+}
+@media (max-width: 359px) {
+  .site-header { flex-wrap: wrap; row-gap: 0; padding-top: 12px; }
+  .site-nav { width: 100%; margin-left: 0; justify-content: space-between; }
+}
 
 /* ---------- 1 · Opening scene ---------- */
 .hero { position: relative; background: var(--surface); }
@@ -138,7 +153,7 @@
   .site-header { gap: 32px; padding: 20px var(--gutter); }
   .brand img { width: 124px; }
   .site-nav { gap: 28px; }
-  .header-link { display: inline; margin-left: 12px; }
+  .header-link { display: inline; }
   .hero { padding-bottom: 64px; }
   .hero-sub { font-size: 19px; }
 
