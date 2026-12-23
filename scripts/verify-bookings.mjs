@@ -107,6 +107,28 @@ try {
   assert.deepEqual([doubleDone.booking, doubleDone.payment, doubleDone.attention], ["confirmed", "paid", null], "paid twice: still booked and paid");
   console.log("✓ a late payment marked as refunded stays listed as refunded; a booking paid twice stays confirmed and paid");
 
+  // 2c. Moving or unpublishing a dinner with confirmed bookings needs the host's yes; other edits don't.
+  const form = { date: "2031-06-08", time: "19:30", venue: "VERIFY-06", address: "", capacity: 8, price: "260", arrivalDetails: "" };
+  const write = async (path, method, body) => { const r = await fetch(BASE + path, { method, headers: { cookie: "fake=host", origin: BASE }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  const save = (body) => write(`/api/admin/dinners/${z.id}`, "PUT", body), publish = (body) => write(`/api/admin/dinners/${z.id}/publish`, "POST", body);
+  const row = async () => (await sql.query("select starts_at, venue, address, status, price_fils from dinners where id = $1", [z.id]))[0];
+  assert.equal((await save({ ...form, price: "270", address: "First address" })).status, 200, "a price change and a first address need no yes");
+  const before = await row();
+  const moved = await save({ ...form, address: "First address", time: "20:00" });
+  assert.deepEqual([moved.status, moved.body.needsConfirm], [409, true]);
+  assert.match(moved.body.error, /^This dinner has 1 confirmed booking \(4 seats\)\. You’re changing the date or time\. Guests aren’t told automatically/);
+  assert.match((await save({ ...form, address: "Another address" })).body.error, /You’re changing the place\./);
+  const hide = await publish({ published: false });
+  assert.deepEqual([hide.status, hide.body.needsConfirm], [409, true]);
+  assert.match(hide.body.error, /doesn’t cancel these bookings/);
+  const small = await save({ ...form, time: "20:00", capacity: 3 });
+  assert.ok(small.status === 409 && !small.body.needsConfirm && /Capacity can’t be lower/.test(small.body.error), "a refusal a yes can't fix comes first");
+  assert.deepEqual(await row(), before, "nothing was written");
+  assert.equal((await save({ ...form, address: "First address", time: "20:00", confirmed: true })).status, 200);
+  assert.equal((await publish({ published: false, confirmed: true })).body.status, "draft");
+  assert.equal((await publish({ published: true, dinner: { ...form, address: "First address", time: "20:00" } })).status, 200, "publishing again needs no yes");
+  console.log("✓ moving or unpublishing a dinner with confirmed bookings is refused until the host says yes, and nothing is written; price, first address and publishing aren't");
+
   // 3. Booking and payment states are separate; a paid booking that could not be confirmed needs attention.
   const by = Object.fromEntries(A.bookings.map((b) => [b.id, b]));
   assert.deepEqual([by[paid].booking, by[paid].payment, by[paid].attention], ["confirmed", "paid", null]);

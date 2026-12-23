@@ -1,8 +1,7 @@
 // Checkout. Dinners come from /api/dinners (Neon). Continue on Seats creates a real 15-minute hold on the server;
 // Guests saves the booker and one block per seat against that hold. Pay sends the buyer to Ziina's hosted checkout.
-// Ticket 12: whether Pay is offered comes from the server (/api/config): off on the public preview and whenever Ziina
-// test mode is off. Off until the answer arrives; the server refuses a payment either way.
-let PAYMENT_CONNECTED = false;
+// While payments are off (/api/config: always on the public preview) checkout says so at the start, before anyone types
+// their details; the server refuses a payment either way.
 const S = SITE;
 let dinners = [];
 const $ = (s) => document.querySelector(s);
@@ -279,10 +278,9 @@ function render() {
   $("#sum-total").textContent = d ? aed(total) : "";
   $("#next").textContent = state.expired
     ? "Hold seats again"
-    : ["Continue", "Review and pay", PAYMENT_CONNECTED ? `Pay ${aed(total)}` : "Payment unavailable"][state.step];
+    : ["Continue", "Review and pay", `Pay ${aed(total)}`][state.step];
   $("#next").disabled = state.busy
-    || (state.step === 0 && !state.expired && (state.list !== "ready" || !avail || !fits())) // a bookable date that fits the party
-    || (state.step === 2 && !PAYMENT_CONNECTED && !state.expired);
+    || (state.step === 0 && !state.expired && (state.list !== "ready" || !avail || !fits())); // a bookable date that fits the party
   tick();
 }
 
@@ -403,7 +401,6 @@ $("#co").addEventListener("submit", (e) => {
     return busy(() => saveDetails(details));
   }
   if (!holdLive()) return expire();
-  if (!PAYMENT_CONNECTED) return; // preview ends at Review
   return busy(pay);
 });
 
@@ -425,6 +422,7 @@ async function pay() {
 
 function tick() {
   const el = $("#hold");
+  if (!el) return; // checkout was replaced by a message (stop)
   el.hidden = !holdLive();
   if (!state.hold || state.expired) return;
   const s = Math.max(0, Math.round((state.hold.endsAt - Date.now()) / 1000));
@@ -433,12 +431,17 @@ function tick() {
 }
 setInterval(tick, 1000);
 
+// Nothing can be booked: a message instead of checkout.
+function stop(title, text) {
+  $(".steps").hidden = true;
+  $("#co").innerHTML = `<div class="co-main"><h1>${title}</h1><p class="lede">${text} <a href="./">Back to the homepage</a></p></div>`;
+}
 async function init() {
   render(); // Continue stays disabled while the list loads
-  PAYMENT_CONNECTED = (await loadConfig()).payments === true;
-  for (const el of document.querySelectorAll("[data-pay-on]")) el.hidden = !PAYMENT_CONNECTED;
-  for (const el of document.querySelectorAll("[data-pay-off]")) el.hidden = PAYMENT_CONNECTED;
-  try { dinners = await loadDinners(); state.list = "ready"; } catch (e) {
+  const config = await loadConfig();
+  if (config.payments === false) return stop("Online booking isn’t open yet.", "Seats can’t be booked here for now. Dates and menus are on the homepage.");
+  for (const el of document.querySelectorAll("[data-pay-test]")) el.hidden = config.test !== true;
+  try { if (!config.payments) throw new Error("Site settings didn't load"); dinners = await loadDinners(); state.list = "ready"; } catch (e) {
     console.error(e);
     state.list = "error";
     renderDates();
@@ -452,9 +455,7 @@ async function init() {
   // A requested dinner that can't be booked selects nothing: the guest chooses an open date themselves.
   state.dinner = wanted ? requested ?? null : open ?? null;
   if (!open) {
-    const msg = dinners.length ? "Every upcoming dinner is sold out." : "No dinners are open for booking right now.";
-    $("#co").innerHTML = `<div class="co-main"><h1>${msg}</h1><p class="lede">New dates are announced on the homepage. <a href="./">Back to the homepage</a></p></div>`;
-    return;
+    return stop(dinners.length ? "Every upcoming dinner is sold out." : "No dinners are open for booking right now.", "New dates are announced on the homepage.");
   }
   renderDates(); // once: re-rendering on every change would destroy the focused radio
   render();
@@ -492,7 +493,7 @@ async function restoreHold() {
   const ready = h.booker.name && guests.length === h.seats;
   if (ready) state.saved = { booker: h.booker, guests };
   go(ready ? 2 : 1);
-  notice(`Your ${h.seats} ${h.seats === 1 ? "seat is" : "seats are"} still held. ${ready ? (PAYMENT_CONNECTED ? "Check the details and pay when you’re ready." : "Check the details.") : "Finish the guest details to continue."}`);
+  notice(`Your ${h.seats} ${h.seats === 1 ? "seat is" : "seats are"} still held. ${ready ? "Check the details and pay when you’re ready." : "Finish the guest details to continue."}`);
   return true;
 }
 // Back from Ziina can bring this page back from the browser's cache still locked on Pay; reload it so restoreHold()

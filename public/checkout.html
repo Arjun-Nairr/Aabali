@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="checkout.css">
 </head>
 <body class="checkout co-flow">
-  <p class="preview-line" data-pay-on hidden>Development checkout: seats are really held for 15 minutes. Payments use Ziina test mode, so no money is charged.</p>
+  <p class="preview-line" data-pay-test hidden>Development checkout: seats are really held for 15 minutes. Payments use Ziina test mode, so no money is charged.</p>
 
   <header class="co-header">
     <a href="./" class="co-brand"><img src="assets/logomark.png" alt="A’abali home" width="30"></a>
@@ -103,8 +103,8 @@
       <!-- Step 3 · Review and pay -->
       <section class="panel" data-panel="2" hidden>
         <p class="eyebrow">Review and pay</p>
-        <h1 tabindex="-1">Check the table<span data-pay-on hidden>, <em>then pay.</em></span><span data-pay-off hidden>.</span></h1>
-        <p class="lede" data-pay-on hidden>Nothing is charged until Ziina’s secure checkout. This is Ziina test mode, so no money moves.</p>
+        <h1 tabindex="-1">Check the table, <em>then pay.</em></h1>
+        <p class="lede">Nothing is charged until Ziina’s secure checkout.<span data-pay-test hidden> This is Ziina test mode, so no money moves.</span></p>
         <div class="rv">
           <div class="rv-head"><h2>Booked by</h2><button type="button" class="link" data-go="1" aria-label="Change your details">Change</button></div>
           <p id="rv-booker"></p>
@@ -118,7 +118,7 @@
           <p class="terms-deadline" id="rv-deadline"></p>
           <p id="policy"></p>
         </div>
-        <p class="fine" data-pay-on hidden>Paid in full, in AED, on Ziina’s secure checkout. The exact address and parking appear on your private Manage Booking page once you’ve paid.</p>
+        <p class="fine">Paid in full, in AED, on Ziina’s secure checkout. The exact address and parking appear on your private Manage Booking page once you’ve paid.</p>
       </section>
     </div>
   </form>

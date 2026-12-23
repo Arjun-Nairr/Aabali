@@ -20,7 +20,7 @@ let hostName = "";        // first name for the greeting, when the account has o
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", ...opts.headers } });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(body?.error || body?.message || `Request failed (${r.status})`), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(body?.error || body?.message || `Request failed (${r.status})`), { status: r.status, needsConfirm: body?.needsConfirm });
   return body;
 }
 
@@ -605,14 +605,23 @@ $("#editor").addEventListener("input", () => {
   $("#edit-draft").hidden = false;
 });
 
+// Saves a dinner. When it has confirmed bookings and is being moved or unpublished, the server asks first (needsConfirm).
+async function sendDinner(path, method, body) {
+  const send = (b) => api(path, { method, body: JSON.stringify(b) });
+  try { return await send(body); } catch (e) {
+    if (!e.needsConfirm) throw e;
+    if (!confirm(`${e.message}\n\nSave this change?`)) throw new Error("Not saved. Your edits are still here.");
+    return send({ ...body, confirmed: true });
+  }
+}
 $("#editor").addEventListener("submit", (e) => {
   e.preventDefault();
   if (!e.target.reportValidity()) return;
-  const body = JSON.stringify(Object.fromEntries(new FormData(e.target)));
+  const body = Object.fromEntries(new FormData(e.target));
   const id = selectedId;
   act(id, () => id
-    ? api(`/api/admin/dinners/${id}`, { method: "PUT", body }).then((saved) => [saved, "Saved."])
-    : api("/api/admin/dinners", { method: "POST", body }).then((saved) => [saved, "Saved as a draft. Publish it when it’s ready for guests."]));
+    ? sendDinner(`/api/admin/dinners/${id}`, "PUT", body).then((saved) => [saved, "Saved."])
+    : sendDinner("/api/admin/dinners", "POST", body).then((saved) => [saved, "Saved as a draft. Publish it when it’s ready for guests."]));
 });
 
 // Publish / unpublish sends the form's current values, so unsaved edits are saved together with the
@@ -621,8 +630,8 @@ $("#publish").onclick = () => {
   const form = $("#editor");
   if (!form.reportValidity()) return;
   const d = selected(), published = d.status !== "published";
-  const body = JSON.stringify({ published, dinner: Object.fromEntries(new FormData(form)) });
-  act(d.id, () => api(`/api/admin/dinners/${d.id}/publish`, { method: "POST", body })
+  const body = { published, dinner: Object.fromEntries(new FormData(form)) };
+  act(d.id, () => sendDinner(`/api/admin/dinners/${d.id}/publish`, "POST", body)
     .then((saved) => [saved, published ? "Saved and published. Guests can now see this dinner." : "Saved and unpublished. This dinner is now a draft."]));
 };
 

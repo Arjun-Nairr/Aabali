@@ -1,6 +1,6 @@
 // Deploy preflight (audit #15). Checks, without deploying, that a named environment in wrangler.jsonc is safe:
 //   preview:    payments off (PUBLIC_PREVIEW=true, ZIINA_TEST not "true"), no scheduled job, hold rate limit, secrets listed
-//   production: scheduled job on, hold rate limit, secrets listed
+//   production: scheduled job on, hold rate limit, secrets listed; says whether payments are off, test or live
 // and, for both, that public/_headers forbids framing. Then `wrangler deploy --dry-run --env <env>` validates and bundles
 // the Worker locally (nothing is uploaded). If you are logged in to Cloudflare it also lists which required secrets are
 // missing on that environment; otherwise it says that step was skipped.
@@ -25,9 +25,11 @@ if (env) {
   if (name === "preview") {
     need(vars.PUBLIC_PREVIEW === "true", "preview must set PUBLIC_PREVIEW=true (payments off)");
     need(vars.ZIINA_TEST !== "true", "preview must not set ZIINA_TEST=true");
+    need(vars.ZIINA_LIVE !== "true", "preview must not set ZIINA_LIVE=true");
     need(Array.isArray(env.triggers?.crons) && env.triggers.crons.length === 0, "preview must have no cron (no reminders or surveys from the preview)");
   } else {
     need(vars.PUBLIC_PREVIEW !== "true", "production must not set PUBLIC_PREVIEW");
+    need(!(vars.ZIINA_TEST === "true" && vars.ZIINA_LIVE === "true"), "set ZIINA_TEST or ZIINA_LIVE, not both (both turns payments off)");
     need(env.triggers?.crons?.length > 0, "production needs the scheduled job (payment re-checks, emails)");
   }
 }
@@ -37,6 +39,8 @@ need(/X-Frame-Options:\s*DENY/i.test(headers) && /frame-ancestors 'none'/.test(h
 for (const p of problems) console.log(`✗ ${p}`);
 if (problems.length) process.exit(1);
 console.log(`✓ env.${name}: configuration checks pass`);
+const v = env.vars ?? {};
+console.log(`  payments: ${v.PUBLIC_PREVIEW === "true" ? "off" : v.ZIINA_LIVE === "true" ? "LIVE, real money" : v.ZIINA_TEST === "true" ? "Ziina test mode, bookings are free" : "off"}`);
 
 execSync(`npx wrangler deploy --dry-run --env ${name} --outdir .wrangler/preflight-${name}`, { stdio: "ignore" });
 console.log(`✓ wrangler deploy --dry-run --env ${name}: config valid and Worker bundles (nothing uploaded)`);

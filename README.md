@@ -41,6 +41,6 @@ Steps:
 `npm run verify:preview` checks the headers and the hold rate limit locally.
 
 ## Notes
-- **Payments:** confirmed only by the server reading the payment back from Ziina. The return page, the webhook (`POST /api/ziina/webhook`, signed with `ZIINA_WEBHOOK_SECRET`) and the scheduled job all trigger that read. Payments start only with `ZIINA_TEST=true`; live payments are not enabled.
+- **Payments:** confirmed only by the server reading the payment back from Ziina. The return page, the webhook (`POST /api/ziina/webhook`, signed with `ZIINA_WEBHOOK_SECRET`) and the scheduled job all trigger that read. Payments are off unless `ZIINA_TEST=true` (Ziina test mode) or `ZIINA_LIVE=true` (real money; not set anywhere yet). Setting both turns them off.
 - **Public preview:** `PUBLIC_PREVIEW=true` turns payments off in checkout and on the server.
 - **Guest photos:** photos showing guests or team (`public/photos/`) are not in this repository. They're served only while permission is recorded, and are added to a deployment separately.

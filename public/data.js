@@ -41,6 +41,7 @@ window.loadDinners = async () => {
 // before dinner.
 window.cancelBy = (iso) => new Date(new Date(iso).getTime() - 7 * 864e5);
 
-// Server switches (payments on or off, preview), fetched once on the pages that ask for them.
+// Server switches (payments on or off, test mode, preview), fetched once on the pages that ask for them. {} when they
+// couldn't be read; the next call asks again.
 let siteConfig;
-window.loadConfig = () => (siteConfig ??= fetch("/api/config").then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+window.loadConfig = () => (siteConfig ??= fetch("/api/config").then((r) => (r.ok ? r.json() : Promise.reject())).catch(() => ((siteConfig = undefined), {})));

@@ -139,5 +139,5 @@ async function pay(e) {
 }
 
 // The test-mode line shows only while payments really run in Ziina test mode (as in checkout).
-loadConfig().then((c) => { for (const el of document.querySelectorAll("[data-pay-on]")) el.hidden = c.payments !== true; });
+loadConfig().then((c) => { for (const el of document.querySelectorAll("[data-pay-test]")) el.hidden = c.test !== true; });
 check();

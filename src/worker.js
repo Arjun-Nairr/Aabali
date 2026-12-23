@@ -24,8 +24,12 @@ const ALLERGENS = ["Nuts", "Dairy", "Gluten", "Shellfish", "Egg", "Sesame"];
 const DIETS = ["No restriction", "Vegetarian", "Vegan", "Pescatarian", "Halal only", "Other (add a note)"];
 const OTHER_DIET = DIETS.at(-1); // needs a non-blank note
 // Ticket 12: one switch for whether a payment may start. PUBLIC_PREVIEW=true (the owner-approved preview) always turns
-// payments off; otherwise they start only in Ziina test mode until live payments are approved after Ticket 13.
-const paymentsOpen = (env) => env.ZIINA_TEST === "true" && env.PUBLIC_PREVIEW !== "true";
+// payments off. Otherwise ZIINA_TEST=true takes Ziina test payments and ZIINA_LIVE=true real ones (launch, with the
+// owner's approval). Neither, or both, is off. Returns "test", "live" or null (off).
+export const paymentMode = (env) => {
+  const test = env.ZIINA_TEST === "true", live = env.ZIINA_LIVE === "true";
+  return env.PUBLIC_PREVIEW === "true" || test === live ? null : test ? "test" : "live";
+};
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export default {
@@ -38,7 +42,7 @@ export default {
       if (path.startsWith("/api/auth/")) return await proxyAuth(req, env, url);
 
       // What checkout needs to know before it offers Pay (no database read).
-      if (path === "/api/config" && req.method === "GET") return json({ payments: paymentsOpen(env), preview: env.PUBLIC_PREVIEW === "true" });
+      if (path === "/api/config" && req.method === "GET") return json({ payments: !!paymentMode(env), test: paymentMode(env) === "test", preview: env.PUBLIC_PREVIEW === "true" });
 
       const sql = neon(env.DATABASE_URL);
 
@@ -83,19 +87,28 @@ export default {
   async scheduled(_event, env) {
     const sql = neon(env.DATABASE_URL);
     if (env.CONFIRMATION_TEST_SCOPE) return sendDueConfirmations(sql, env, env.CONFIRMATION_TEST_SCOPE);
-    await reconcile(sql, env); // confirms paid bookings and sends their confirmation (settle)
+    const steps = { payments: () => reconcile(sql, env) }; // confirms paid bookings and sends their confirmation (settle)
     // Ticket 03: retries confirmations settlement already attempted. Checks that scope the scheduled job (Tickets
     // 08-09 scopes) skip it, so they never touch other development bookings' confirmations, unless they name their
     // own dinners' venue in CONFIRMATION_RETRY_VENUE (checks only), which limits the retry to those dinners.
     const venue = env.CONFIRMATION_RETRY_VENUE || null;
-    if (venue || (!env.REMINDER_TEST_SCOPE && !env.REFUND_TEST_SCOPE)) await sendDueConfirmations(sql, env, null, venue);
-    await sendDueHostCancellations(sql, env); // Ticket 08: retry host cancellation emails that failed or went unanswered
-    await sendDueRefundEmails(sql, env); // guest emails for refunds that were sent
-    await sendDueReminders(sql, env); // Ticket 09: 24-hour reminders
-    await sendDueFeedback(sql, env); // Ticket 10: post-dinner survey emails (with the photo album link)
-    if (albumOn(env)) await cleanupGuestPhotos(sql).catch((e) => console.error("Photo cleanup", e.message)); // photo album: photos 30 days after upload
+    if (venue || (!env.REMINDER_TEST_SCOPE && !env.REFUND_TEST_SCOPE)) steps.confirmations = () => sendDueConfirmations(sql, env, null, venue);
+    steps.hostCancellations = () => sendDueHostCancellations(sql, env); // Ticket 08: retry host cancellation emails that failed or went unanswered
+    steps.refundEmails = () => sendDueRefundEmails(sql, env); // guest emails for refunds that were sent
+    steps.reminders = () => sendDueReminders(sql, env); // Ticket 09: 24-hour reminders
+    steps.feedback = () => sendDueFeedback(sql, env); // Ticket 10: post-dinner survey emails (with the photo album link)
+    if (albumOn(env)) steps.photoCleanup = () => cleanupGuestPhotos(sql); // photo album: photos 30 days after upload
+    await runSteps(steps);
   },
 };
+
+// Runs every scheduled step even when an earlier one fails, then fails the run so Cloudflare's log shows it.
+export async function runSteps(steps) {
+  const failed = [];
+  for (const [name, step] of Object.entries(steps))
+    try { await step(); } catch (e) { failed.push(name); console.error("Scheduled step failed:", name, e); }
+  if (failed.length) throw new Error(`Scheduled steps failed: ${failed.join(", ")}`);
+}
 
 async function admin(req, path, sql, user, env, ctx) {
   if (path === "/api/admin/me" && req.method === "GET") return json({ id: user.id, email: user.email });
@@ -163,9 +176,9 @@ async function admin(req, path, sql, user, env, ctx) {
 
   const m = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})(\/publish)?$/);
   if (m && req.method === "PUT" && !m[2]) {
-    const v = validate(await req.json().catch(() => null));
+    const body = await req.json().catch(() => null), v = validate(body);
     if (v.error) return err(400, v.error);
-    return updateDinner(sql, m[1], v, null);
+    return updateDinner(sql, m[1], v, null, body.confirmed === true);
   }
 
   // Publish / unpublish. The dashboard sends the form's current values with it, so the values saved and the
@@ -178,7 +191,7 @@ async function admin(req, path, sql, user, env, ctx) {
       v = validate(body.dinner);
       if (v.error) return err(400, v.error);
     }
-    return updateDinner(sql, m[1], v, body.published ? "published" : "draft");
+    return updateDinner(sql, m[1], v, body.published ? "published" : "draft", body.confirmed === true);
   }
 
   return err(404, "Not found");
@@ -188,7 +201,15 @@ async function admin(req, path, sql, user, env, ctx) {
 // creation: lock the dinner row first, then count seats taken in a later statement (fresh snapshot after the lock),
 // so a capacity cut and a new hold can never both succeed past capacity. Publishing also needs a future start time.
 // Nothing is written unless every check passes; the dashboard keeps the host's edits on any refusal.
-async function updateDinner(sql, id, v, status) {
+// Moving (time or place) or unpublishing an upcoming dinner that has confirmed bookings needs `confirmed`: without it the
+// answer is a 409 with needsConfirm, and the dashboard asks the host. Nobody is told automatically.
+const DINNER_CHANGE = (at, venue, address, status) => ({
+  moved: `date_trunc('minute', coalesce(${at}::timestamptz, d.starts_at)) <> date_trunc('minute', d.starts_at)`,
+  relocated: `(coalesce(${venue}::text, d.venue) <> d.venue or (d.address <> '' and coalesce(${address}::text, d.address) <> d.address))`,
+  hidden: `(d.status = 'published' and ${status}::text is not distinct from 'draft')` });
+const PAID_AHEAD = "(d.starts_at > now() and exists (select 1 from bookings b where b.dinner_id = d.id and b.status = 'confirmed'))";
+async function updateDinner(sql, id, v, status, confirmed) {
+  const c = DINNER_CHANGE("$3", "$4", "$8", "$2"), was = DINNER_CHANGE("$2", "$3", "$4", "$5");
   const [, updated, [diag]] = await sql.transaction((tx) => [
     tx.query("select id from dinners where id = $1 for update", [id]),
     tx.query(
@@ -199,18 +220,30 @@ async function updateDinner(sql, id, v, status) {
        where d.id = $1
          and ($2::text is distinct from 'published' or coalesce($3::timestamptz, d.starts_at) > now())
          and coalesce($5::int, d.capacity) >= ${TAKEN}
+         and ($9::boolean or not (${PAID_AHEAD} and (${c.moved} or ${c.relocated} or ${c.hidden})))
        returning ${ADMIN_COLS}`,
-      [id, status, v.startsAt ?? null, v.venue ?? null, v.capacity ?? null, v.priceFils ?? null, v.arrivalDetails ?? null, v.address ?? null],
+      [id, status, v.startsAt ?? null, v.venue ?? null, v.capacity ?? null, v.priceFils ?? null, v.arrivalDetails ?? null, v.address ?? null, confirmed],
     ),
     tx.query(
-      `select coalesce($2::timestamptz, d.starts_at) > now() as future, ${TAKEN}::int as taken from dinners d where d.id = $1`,
-      [id, v.startsAt ?? null],
+      `select coalesce($2::timestamptz, d.starts_at) > now() as future, ${TAKEN}::int as taken, d.capacity,
+              ${PAID_AHEAD} as paid_ahead, ${was.moved} as moved, ${was.relocated} as relocated, ${was.hidden} as hidden,
+              (select count(*)::int from bookings b where b.dinner_id = d.id and b.status = 'confirmed') as booked,
+              (select coalesce(sum(b.seats), 0)::int from bookings b where b.dinner_id = d.id and b.status = 'confirmed') as booked_seats
+       from dinners d where d.id = $1`,
+      [id, v.startsAt ?? null, v.venue ?? null, v.address ?? null, status],
     ),
   ]);
   if (updated.length) return json(adminDinner(updated[0]));
   if (!diag) return err(404, "Dinner not found");
   if (status === "published" && !diag.future)
     return err(400, "This dinner’s date and time have already passed, so it can’t be published. Change it to a future date first.");
+  if ((v.capacity ?? diag.capacity) >= diag.taken && !confirmed && diag.paid_ahead) {
+    const people = `${diag.booked} confirmed ${diag.booked === 1 ? "booking" : "bookings"} (${diag.booked_seats} ${diag.booked_seats === 1 ? "seat" : "seats"})`;
+    const what = [diag.moved && "the date or time", diag.relocated && "the place"].filter(Boolean).join(" and ");
+    return json({ needsConfirm: true, error: [`This dinner has ${people}.`,
+      what && `You’re changing ${what}. Guests aren’t told automatically, so please contact them yourself.`,
+      diag.hidden && "Unpublishing stops new bookings. It doesn’t cancel these bookings, refund anyone or tell the guests."].filter(Boolean).join(" ") }, 409);
+  }
   return err(409, `Capacity can’t be lower than the ${diag.taken} ${diag.taken === 1 ? "seat" : "seats"} already held or booked for this dinner. Set it to ${diag.taken} or more.`);
 }
 
@@ -507,9 +540,8 @@ async function startPayment(sql, env, url, id, tokenHash, again = false) {
             (select count(*)::int from booking_guests g where g.booking_id = b.id) as guest_count
      from bookings b join dinners d on d.id = b.dinner_id where b.id = $1 and b.token_hash = $2`, [id, tokenHash]);
   if (!b) return err(404, "Booking not found");
-  // Live payments need the owner's approval after Ticket 13; until then a payment starts only in Ziina test mode, and
-  // never on the public preview (paymentsOpen).
-  if (!paymentsOpen(env)) return err(503, "Payments aren’t open yet, so this booking can’t be completed.");
+  const mode = paymentMode(env);
+  if (!mode) return err(503, "Payments aren’t open yet, so this booking can’t be completed.");
   if (b.status === "confirmed") return err(409, "This booking is already confirmed.");
   if (b.status !== "held" || !b.live) return err(410, "Your seat hold has ended, so a new payment can’t start. Hold the seats again to continue.");
   if (!b.booker_name || b.guest_count !== b.seats) return err(409, "Save the booker and guest details before paying.");
@@ -540,7 +572,7 @@ async function startPayment(sql, env, url, id, tokenHash, again = false) {
     if (now === "completed") return err(409, "This booking has already been paid.");
   }
 
-  const test = true; // see the ZIINA_TEST check above
+  const test = mode === "test";
   const [pay] = await sql.query(
     "insert into payments (booking_id, amount_fils, test) values ($1, $2, $3) on conflict do nothing returning id", [id, amount, test]);
   // Another request started one between our look above and this insert: go back and share that one.
@@ -661,12 +693,17 @@ async function ziinaWebhook(req, sql, env) {
   return json({ received: true });
 }
 
+// Each run takes the payments checked longest ago and stamps them first, so ones Ziina can't answer for go to the back
+// of the queue instead of blocking newer ones, and overlapping runs take different ones.
+// ponytail: 10 a run, because Workers Free allows 50 subrequests (Neon, Ziina, Resend) per run and the emails need
+// some too; raise it on a paid plan.
 async function reconcile(sql, env) {
   await sql.query("update payments set status = 'failed', updated_at = now() where status = 'creating' and created_at < now() - interval '10 minutes'");
   const open = await sql.query(
-    `select * from payments where resolution is null and ziina_id is not null and status not in ('failed', 'canceled')
-       and created_at > now() - interval '3 days' order by created_at limit 20`);
-  for (const p of open) await settle(sql, env, p);
+    `update payments set updated_at = now() where id in (
+       select id from payments where resolution is null and ziina_id is not null and status not in ('failed', 'canceled')
+         and created_at > now() - interval '3 days' order by updated_at limit 10 for update skip locked) returning *`);
+  for (const p of open) await settle(sql, env, p).catch((e) => console.error("Payment check", p.id, e.message));
 }
 
 // ---------- Confirmation email and Manage Booking (Ticket 07) ----------
@@ -1033,12 +1070,11 @@ function dubaiLong(at) {
 
 // Claim the message before sending. Reuse its exact bytes while provider acceptance is uncertain.
 // The payment settlement hook and production retry schedule belong to Ticket 03.
-// ponytail: `p.test` keeps confirmations to test payments until live payments are approved (after Ticket 13).
 export async function sendConfirmation(sql, env, bookingId, scope = null) {
   if (!env.RESEND_API_KEY || !env.SITE_URL) throw new Error("RESEND_API_KEY and SITE_URL are required to send email");
   const [b] = await sql.query(
     `${BOOKING_VIEW} join payments p on p.id = b.confirmed_payment_id
-     where b.id = $1 and b.status = 'confirmed' and p.ziina_id is not null and p.test
+     where b.id = $1 and b.status = 'confirmed' and p.ziina_id is not null
        and b.booker_email is not null and ($2::text is null or b.token_hash = $2)`, [bookingId, scope]);
   if (!b) return "ineligible";
   const message = confirmationEmail(b, `${env.SITE_URL.replace(/\/$/, "")}/manage#${await manageToken(env, b.id)}`);
@@ -1113,7 +1149,7 @@ async function sendDueConfirmations(sql, env, scope, venue = null) {
   const due = await sql.query(
     `select b.id from bookings b join payments p on p.id = b.confirmed_payment_id join dinners d on d.id = b.dinner_id
      left join email_deliveries e on e.booking_id = b.id and e.kind = 'confirmation'
-     where b.status = 'confirmed' and p.ziina_id is not null and p.test and ($1::text is null or b.token_hash = $1)
+     where b.status = 'confirmed' and p.ziina_id is not null and ($1::text is null or b.token_hash = $1)
        and ($2::text is null or d.venue = $2)
        and p.resolution = 'confirmed'
        and ($1::text is not null or e.booking_id is not null or b.confirmed_at < now() - interval '2 minutes')

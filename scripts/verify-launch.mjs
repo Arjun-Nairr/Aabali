@@ -88,7 +88,7 @@ try {
   for (const r of [hold, resumed, details]) assert.ok(!leaks(r.text), "hold responses carry the label only");
 
   // 3. Payment is off on the preview: reported to the page and refused by the server, with no payment row.
-  assert.deepEqual((await call("/api/config")).body, { payments: false, preview: true });
+  assert.deepEqual((await call("/api/config")).body, { payments: false, test: false, preview: true });
   const pay = await call(`/api/holds/${hold.body.id}/pay`, { method: "POST", headers: ht });
   assert.equal(pay.status, 503);
   assert.match(pay.body.error, /Payments aren’t open yet/);

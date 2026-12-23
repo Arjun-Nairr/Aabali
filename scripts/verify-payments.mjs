@@ -68,6 +68,7 @@ const worker = spawn("npx", ["wrangler", "dev", "--port", "8798", "--ip", "127.0
   "--var", "MANAGE_LINK_SECRET:verify-03-link-secret-not-used-anywhere-else", "--var", "\"CONFIRMATION_RETRY_VENUE:VERIFY-03 test dinner\"", // quoted: the shell would split it
   ], { shell: true, stdio: "ignore" });
 
+let liveWorker; // check 14
 const booker = { name: "Sample Booker", email: "booker@example.test", phone: "+971 50 000 0000" };
 const guests = (n) => Array.from({ length: n }, (_, i) => ({ name: `Sample Guest ${i + 1}`, allergies: [], diet: "No restriction", notes: "" }));
 const newDinner = async (capacity, price = 26000) => {
@@ -286,6 +287,51 @@ try {
   assert.equal(confirmations(h13).length, 1);
   console.log("✓ a verified booking whose first confirmation never created a record is sent by the scheduled job exactly once (after 2 minutes; three overlapping and repeated runs)");
 
+  // 12. Payments Ziina can't answer for don't block newer ones: 12 older stuck payments, then one that was paid.
+  const d12 = await newDinner(20);
+  for (let i = 0; i < 12; i++) {
+    const s = await hold(d12, 1);
+    await sql.query("insert into payments (booking_id, ziina_id, amount_fils, test, status, created_at, updated_at) values ($1, $2, 26000, true, 'pending', now() - interval '1 day', now() - interval '1 day')", [s.id, `pi_verify_unknown_${s.id}`]);
+  }
+  const h14 = await hold(d12, 1);
+  await pay(h14);
+  setIntent(h14, "completed");
+  let runs = 0;
+  do { await fetch(`${BASE}/cdn-cgi/handler/scheduled`); runs++; } while (runs < 5 && (await payments(h14))[0].resolution !== "confirmed");
+  assert.equal((await payments(h14))[0].resolution, "confirmed", "reached within a few runs");
+  console.log(`✓ 12 payments Ziina can't answer for don't block a newer paid one (confirmed in run ${runs})`);
+
+  // 13. One failing scheduled step doesn't stop the others, and the run still reports the failure. Payment switch.
+  const { runSteps, paymentMode } = await import("../src/worker.js");
+  const ran = [];
+  await assert.rejects(runSteps({ a: async () => ran.push("a"), b: async () => { throw new Error("stand-in failure"); }, c: async () => ran.push("c") }), /failed: b$/);
+  assert.deepEqual(ran, ["a", "c"]);
+  assert.deepEqual([{}, { ZIINA_TEST: "true" }, { ZIINA_LIVE: "true" }, { ZIINA_TEST: "true", ZIINA_LIVE: "true" }, { ZIINA_TEST: "false" }, { ZIINA_LIVE: "true", PUBLIC_PREVIEW: "true" }, { ZIINA_TEST: "true", PUBLIC_PREVIEW: "true" }]
+    .map(paymentMode), [null, "test", "live", null, null, null, null]);
+  console.log("✓ a failing scheduled step doesn't stop the later ones; payments are off unless exactly one of test or live is on, and always off on the preview");
+
+  // 14. Live mode (the stand-in Ziina, no real money): the payment is created as live and its guest gets the confirmation.
+  const LIVE = "http://127.0.0.1:8745";
+  liveWorker = spawn("npx", ["wrangler", "dev", "--port", "8745", "--ip", "127.0.0.1", "--persist-to", ".wrangler/verify-payments-live",
+    "--var", "ZIINA_API_URL:http://127.0.0.1:8791", "--var", "ZIINA_API_KEY:verify-key", "--var", `ZIINA_WEBHOOK_SECRET:${SECRET}`, "--var", "ZIINA_TEST:false", "--var", "ZIINA_LIVE:true",
+    "--var", "RESEND_API_URL:http://127.0.0.1:8785", "--var", "RESEND_API_KEY:verify-key", "--var", `SITE_URL:${LIVE}`, "--var", "MANAGE_LINK_SECRET:verify-03-link-secret-not-used-anywhere-else"], { shell: true, stdio: "ignore" });
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(LIVE + "/api/config")).ok) break; } catch {}
+    if (i > 60) throw new Error("the live-mode worker did not start");
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  assert.deepEqual(await (await fetch(LIVE + "/api/config")).json(), { payments: true, test: false, preview: false });
+  const h15 = await hold(d12, 2);
+  const livePay = await fetch(`${LIVE}/api/holds/${h15.id}/pay`, { method: "POST", headers: { "x-hold-token": h15.token, origin: LIVE } });
+  assert.equal(livePay.status, 200);
+  assert.equal(created.at(-1).body.test, false, "Ziina is asked for a real payment");
+  assert.equal((await sql.query("select test from payments where booking_id = $1", [h15.id]))[0].test, false);
+  setIntent(h15, "completed");
+  const liveStatus = await (await fetch(`${LIVE}/api/holds/${h15.id}/payment`, { headers: { "x-hold-token": h15.token } })).json();
+  assert.equal(liveStatus.outcome, "confirmed");
+  assert.equal(confirmations(h15).length, 1, "a guest who really paid gets the confirmation");
+  console.log("✓ live mode: a real payment is requested, the booking is confirmed and the guest gets one confirmation email");
+
   console.log("\nAll Ticket 03 checks passed.");
 } finally {
   try {
@@ -297,6 +343,6 @@ try {
     console.log(`Cleanup: removed the ${testDinnerIds.length} test dinner(s) created by this run, their bookings and payments.`);
   } finally {
     ziina.close(); resend.close();
-    try { execSync(`taskkill /pid ${worker.pid} /T /F`, { stdio: "ignore" }); } catch { worker.kill(); }
+    for (const w of [worker, liveWorker]) if (w) try { execSync(`taskkill /pid ${w.pid} /T /F`, { stdio: "ignore" }); } catch { w.kill(); }
   }
 }
