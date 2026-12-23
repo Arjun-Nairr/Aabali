@@ -27,7 +27,7 @@ async function api(path, opts = {}) {
 function show(id) {
   $("#gate").hidden = id === "dash";
   $("#dash").hidden = id !== "dash";
-  for (const s of ["loading", "signin", "denied", "failed"]) $(`#${s}`).hidden = s !== id;
+  for (const s of ["loading", "signin", "reset", "denied", "failed"]) $(`#${s}`).hidden = s !== id;
   if (id === "dash") showView();
   else $(`#${id} h1`)?.focus({ preventScroll: true });
 }
@@ -96,6 +96,52 @@ $("#auth-form").addEventListener("submit", async (e) => {
     $("#auth-submit").disabled = false;
   }
 });
+
+// ---- Forgotten password: a code by email, then a new password ----
+function resetStep(sent) {
+  $("#code-form").hidden = sent;
+  $("#reset-form").hidden = $("#code-again").hidden = !sent;
+  for (const p of $$("#reset .form-error")) p.textContent = "";
+  $("#reset-form").reset();
+}
+$("#forgot").onclick = () => {
+  $("#code-form [name=email]").value = $("#auth-form [name=email]").value;
+  resetStep(false);
+  show("reset");
+};
+$("#code-again").onclick = () => { resetStep(false); $("#code-form [name=email]").focus(); };
+$("#reset-back").onclick = () => show("signin");
+async function resetSubmit(e, work) {
+  e.preventDefault();
+  const error = e.target.querySelector(".form-error"), btn = e.target.querySelector("button");
+  error.textContent = "";
+  btn.disabled = true;
+  try { await work(); } catch (err) {
+    error.textContent = /otp/i.test(err.message) ? "That code didn’t work. Check it, or send another code."
+      : err.status ? err.message : "We couldn’t reach the server. Check your connection and try again.";
+  } finally { btn.disabled = false; }
+}
+const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+$("#code-form").addEventListener("submit", (e) => resetSubmit(e, async () => {
+  const email = e.target.querySelector("[name=email]").value.trim();
+  await post("/api/auth/email-otp/request-password-reset", { email });
+  resetStep(true);
+  $("#reset-sent").textContent = `If ${email} has an account, a 6-digit code is on its way. It works for a few minutes. Check your spam folder too.`;
+  $("#reset-form [name=otp]").focus();
+}));
+$("#reset-form").addEventListener("submit", (e) => resetSubmit(e, async () => {
+  const email = $("#code-form [name=email]").value.trim(), f = new FormData(e.target), password = f.get("password");
+  await post("/api/auth/email-otp/reset-password", { email, otp: f.get("otp").trim(), password });
+  resetStep(false);
+  // The password is saved from here on: if signing in fails, say that on the sign-in page instead.
+  try { await post("/api/auth/sign-in/email", { email, password }); } catch {
+    $("#auth-form [name=email]").value = email;
+    show("signin");
+    $("#auth-error").textContent = "Your new password is saved. Please sign in with it.";
+    return;
+  }
+  await start();
+}));
 
 for (const b of $$("[data-signout]")) b.onclick = async () => {
   await api("/api/auth/sign-out", { method: "POST", body: "{}" }).catch(() => {});

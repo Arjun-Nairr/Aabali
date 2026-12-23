@@ -121,6 +121,8 @@ input:user-invalid { border-color: var(--urgent); border-width: 2px; }
 .gate-card { width: min(460px, 100%); padding: 34px 30px; display: grid; gap: 16px; }
 .gate-card .h1 { font-size: 34px; }
 .gate-card .lede { margin-top: 0; font-size: 16px; }
+#reset form > p:first-child { margin-bottom: 16px; }
+#code-again { margin-right: 18px; }
 #auth-form { display: grid; }
 
 /* ---------- Shell ---------- */

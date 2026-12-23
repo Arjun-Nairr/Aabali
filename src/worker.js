@@ -299,12 +299,14 @@ async function holds(req, path, sql, env, url) {
 // not limited; checks exercise the limit with a documentation address in that header.
 // ponytail: per-address only; a per-client cap on live held seats needs a bookings column (Neon migration on hold).
 const LOOPBACK = new Set(["127.0.0.1", "::1"]);
-async function holdRateLimited(req, env) {
+const holdRateLimited = (req, env) => rateLimited(req, env, "holds", "Too many seat holds from this connection. Please wait a minute and try again.");
+// Password resets use the same limiter under their own key.
+async function rateLimited(req, env, what, message) {
   const ip = req.headers.get("cf-connecting-ip");
   if (!env.HOLD_LIMITER || !ip || LOOPBACK.has(ip)) return null;
-  const { success } = await env.HOLD_LIMITER.limit({ key: `holds:${ip}` });
+  const { success } = await env.HOLD_LIMITER.limit({ key: `${what}:${ip}` });
   if (success) return null;
-  return new Response(JSON.stringify({ error: "Too many seat holds from this connection. Please wait a minute and try again." }),
+  return new Response(JSON.stringify({ error: message }),
     { status: 429, headers: { "content-type": "application/json", "cache-control": "no-store", "retry-after": "60", ...SECURITY_HEADERS } });
 }
 
@@ -450,9 +452,11 @@ export async function sessionUser(req, env) {
   return data?.user?.id ? { id: data.user.id, email: data.user.email } : null;
 }
 
-// Only the auth routes the host dashboard uses are forwarded; everything else (admin plugin, OAuth, password
-// reset, account changes) is refused here rather than exposed through our domain.
-const AUTH_ROUTES = new Set(["GET /get-session", "POST /sign-in/email", "POST /sign-up/email", "POST /sign-out"]);
+// Only the auth routes the host dashboard uses are forwarded; everything else (admin plugin, OAuth, account
+// changes) is refused here rather than exposed through our domain. A forgotten password is reset with a code Neon Auth
+// emails; it answers the same whether or not the address has an account.
+const RESET_ROUTES = new Set(["/email-otp/request-password-reset", "/email-otp/reset-password"]);
+const AUTH_ROUTES = new Set(["GET /get-session", "POST /sign-in/email", "POST /sign-up/email", "POST /sign-out", ...[...RESET_ROUTES].map((r) => `POST ${r}`)]);
 
 // Same-origin proxy to Neon Auth so the session cookie is first-party on our domain
 // (the reverse-proxy approach in Neon's docs; avoids third-party cookie blocking).
@@ -462,6 +466,8 @@ async function proxyAuth(req, env, url) {
   // We set the upstream Origin ourselves, so Neon Auth's own origin check can't see the real caller:
   // check it here before forwarding anything that changes state.
   if (req.method !== "GET" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
+  const limited = RESET_ROUTES.has(route) && await rateLimited(req, env, "reset", "Too many tries. Please wait a minute and try again.");
+  if (limited) return limited;
   const headers = new Headers();
   for (const h of ["content-type", "cookie", "accept"]) if (req.headers.has(h)) headers.set(h, req.headers.get(h));
   headers.set("origin", url.origin);

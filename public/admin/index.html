@@ -43,7 +43,27 @@
           <p class="form-error" id="auth-error" role="alert"></p>
           <button class="btn btn-block" id="auth-submit">Sign in</button>
         </form>
+        <p class="fine"><button type="button" class="link" id="forgot">Forgot password?</button></p>
         <p class="fine"><button type="button" class="link" id="auth-mode">Setting up for the first time? Create the host account (only approved host accounts can open the dashboard)</button></p>
+      </section>
+
+      <!-- Forgotten password: ask for a code by email, then the code and a new password. -->
+      <section id="reset" class="card gate-card" hidden>
+        <h1 class="h1" tabindex="-1">Reset your password</h1>
+        <form id="code-form">
+          <p>We’ll email you a code to set a new password.</p>
+          <label class="field">Email<input name="email" type="email" autocomplete="username" required></label>
+          <p class="form-error" role="alert"></p>
+          <button class="btn btn-block">Email me a code</button>
+        </form>
+        <form id="reset-form" hidden>
+          <p id="reset-sent" role="status"></p>
+          <label class="field">Code from the email<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="\s*[0-9]{6}\s*" title="The 6-digit code from the email" required></label>
+          <label class="field">New password (at least 8 characters)<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+          <p class="form-error" role="alert"></p>
+          <button class="btn btn-block">Save and sign in</button>
+        </form>
+        <p class="fine"><button type="button" class="link" id="code-again" hidden>Send another code</button> <button type="button" class="link" id="reset-back">Back to sign in</button></p>
       </section>
 
       <section id="denied" class="card gate-card" hidden>

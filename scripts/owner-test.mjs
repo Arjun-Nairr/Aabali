@@ -90,6 +90,7 @@ ${emails.length ? `<ul>${emails.map((e, n) => ({ e, n })).reverse().map(({ e, n 
   if (p === "/auth/get-session") return send(200, /owner_test=host/.test(req.headers.cookie ?? "") ? host : null);
   if (p === "/auth/sign-in/email" || p === "/auth/sign-up/email")
     return send(200, host, "application/json", { "set-cookie": "owner_test=host; Path=/; HttpOnly; SameSite=Lax" });
+  if (p.startsWith("/auth/email-otp/")) return send(200, { success: true }); // forgot password: any code works
   if (p === "/auth/sign-out") return send(200, { success: true }, "application/json", { "set-cookie": "owner_test=; Path=/; Max-Age=0" });
   send(404, {});
 }).listen(+STUB_PORT, "127.0.0.1");

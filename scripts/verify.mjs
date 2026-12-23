@@ -78,13 +78,14 @@ try {
 
   // Auth proxy: only the dashboard's routes are forwarded, and state-changing calls must be same-origin.
   const creds = { email: "x@example.test", password: "irrelevant-test-value" };
-  for (const route of ["sign-in/email", "sign-up/email", "sign-out"])
+  for (const route of ["sign-in/email", "sign-up/email", "sign-out", "email-otp/request-password-reset", "email-otp/reset-password"])
     assert.equal((await call(`/api/auth/${route}`, { method: "POST", body: creds, origin: "https://evil.example" })).status, 403, route);
   assert.equal((await call("/api/auth/admin/list-users")).status, 404);
   assert.equal((await call("/api/auth/request-password-reset", { method: "POST", body: {} })).status, 404);
+  assert.equal((await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: {} })).status, 404);
   assert.equal((await call("/api/auth/get-session", { method: "POST", body: {} })).status, 404);
   assert.equal((await call("/api/auth/get-session")).status, 200);
-  console.log("✓ auth proxy: cross-site sign-in, sign-up and sign-out refused (403); unlisted routes refused (404); get-session forwarded");
+  console.log("✓ auth proxy: cross-site sign-in, sign-up, sign-out and password reset refused (403); unlisted routes refused (404); get-session forwarded");
 
   // The host can create a draft; drafts stay private.
   const created = await create(dinner);
