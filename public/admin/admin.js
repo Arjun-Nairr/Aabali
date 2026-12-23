@@ -398,7 +398,7 @@ const who = (x, d, withDinner) => `${esc(x.booker.name || "A booking")} · ${sea
 // A refund due can be marked right here; anything else opens the booking.
 const openBtn = (x, d, cls, label) => `<button type="button" class="${cls}" data-open="${x.id}" data-dinner="${d.id}" data-fk="ao-${x.id}">${label}</button>`;
 const bookingTask = (x, d, withDinner) => ({ title: taskTitle(x), detail: who(x, d, withDinner),
-  action: x.payment === "refund_due" ? `<div class="task-acts">${markBtn(x, d.id, "mt")}${openBtn(x, d, "link", "Open booking")}</div>` : openBtn(x, d, "btn btn-sm", "Open booking") });
+  action: dueOf(x) ? `<div class="task-acts">${markBtn(x, d.id, "mt")}${openBtn(x, d, "link", "Open booking")}</div>` : openBtn(x, d, "btn btn-sm", "Open booking") });
 const addressTask = (d, b, a, withDinner) => ({ title: "Add the exact address",
   detail: `${withDinner ? `${esc(dateLabel(d) + dinnerRef(d))} · ` : ""}${a.reminders ? `${a.reminders} ${a.reminders === 1 ? "reminder waits" : "reminders wait"} for it` : `${seatsWord(b.confirmedSeats)} confirmed. Reminders wait for it`}.`,
   action: `<button type="button" class="btn btn-sm" data-fix="address" data-dinner="${d.id}" data-fk="fix-${d.id}">Add address</button>` });
@@ -876,6 +876,7 @@ function bookingRow(x) {
         ${seatsWord(x.cancellation.seatsReleased)} released to sale.
         ${x.cancellation.refund ? `Refund ${aed(x.cancellation.refund.amountFils)}: ${REFUND_WORD[x.cancellation.refund.status]}${x.cancellation.refund.status === "completed" && x.cancellation.refund.completedAt ? ` on ${dubai.date(x.cancellation.refund.completedAt)}` : ""}${x.test ? " (test booking, no money moves)" : ""}.${x.cancellation.refund.status === "completed" ? ` ${REFUND_EMAIL[x.cancellation.refund.email] ?? REFUND_EMAIL.none}` : ""}`
           : "No refund record was found for this cancellation."}</p>` : ""}
+      ${x.extraRefunded ? `<p class="cancel-note">${x.extraRefunded === 1 ? "A late or extra payment was" : `${x.extraRefunded} late or extra payments were`} marked as refunded.</p>` : ""}
       <p class="fine">Reference <strong>${x.reference}</strong> · booked by ${esc(x.booker.name || "—")} · ${esc(x.booker.email || "no email yet")} · ${esc(x.booker.phone || "no phone yet")}</p>
       ${hostCancelHtml(x)}${noShowHtml(x)}${x.feedback ? feedbackItem(x) : x.feedbackEmail ? `<p class="fine">Feedback email ${FEEDBACK_EMAIL[x.feedbackEmail]}; no response yet.</p>` : ""}
       ${x.guests.length ? `<table class="guests">
@@ -901,7 +902,7 @@ function bookingsHtml(b) {
     <p class="seat-line"><strong>${b.confirmedSeats}</strong> of ${b.capacity} confirmed · <strong>${b.heldSeats}</strong> held · <strong>${open}</strong> open</p>
     ${active.length ? `<div class="card b-list">${cols}${active.map(bookingRow).join("")}</div>` : `<p class="empty">No bookings yet. Confirmed bookings and guests in checkout appear here as soon as they reserve.</p>`}
     ${gone.length ? `<h3 class="label sub-head">Cancelled <span class="count count-quiet">${gone.length}</span></h3><div class="card b-list b-gone">${gone.map(bookingRow).join("")}</div>` : ""}
-    ${anyTest ? `<p class="fine b-test">Bookings marked “test” are practice bookings. No money moves, but marking one as refunded still sends its email.</p>` : ""}`;
+    ${anyTest ? `<p class="fine b-test">Bookings marked “test” are practice bookings. No money moves, but marking a cancelled one as refunded still sends its email.</p>` : ""}`;
 }
 
 // What needs the host on this dinner, at the top of Guests: each task is the issue, the booking (or dinner) it belongs
@@ -1105,11 +1106,14 @@ const hostActState = (x, act) => {
 const REFUND_WORD = { due: "due", completed: "refunded" };
 const REFUND_EMAIL = { sent: "The guest was emailed.", sending: "The email to the guest isn’t confirmed yet.",
   failed: "The email to the guest couldn’t be confirmed, so please contact them.", none: "No refund email to the guest is recorded." };
+// The refund to send now: a cancellation's first, then late or extra payments (the guest isn't emailed about those).
+const dueOf = (x) => x.payment === "refund_due" ? { act: "refunded", fils: x.cancellation.refund.amountFils, test: x.test, after: "The guest gets an email." }
+  : x.refundsNeeded ? { act: "extra-refunded", fils: x.refundsNeededFils, test: x.refundsNeededTest, after: "The guest isn’t emailed, so please let them know." } : null;
 // Shown in the Needs you lists ("mt") and under the booking's row, open or closed ("mr").
-const markBtn = (x, dinnerId, k) => { const s = hostActState(x, "refunded");
-  return `<button type="button" class="btn btn-sm" data-host-act="refunded" data-booking="${x.id}" data-dinner="${dinnerId}" data-fk="${k}-${x.id}"${s.off}>Mark as refunded</button>${s.error}`; };
-const dueBar = (x) => x.payment !== "refund_due" ? "" : `<div class="due-bar">${markBtn(x, selectedId, "mr")}
-  <span class="fine">${x.test ? "Test booking: nothing to send in Ziina." : `After you’ve sent ${aed(x.cancellation.refund.amountFils)} in Ziina.`} The guest gets an email.</span></div>`;
+const markBtn = (x, dinnerId, k) => { const { act } = dueOf(x), s = hostActState(x, act);
+  return `<button type="button" class="btn btn-sm" data-host-act="${act}" data-booking="${x.id}" data-dinner="${dinnerId}" data-fk="${k}-${x.id}"${s.off}>Mark as refunded</button>${s.error}`; };
+const dueBar = (x) => { const due = dueOf(x); return !due ? "" : `<div class="due-bar">${markBtn(x, selectedId, "mr")}
+  <span class="fine">${due.test ? "Test booking: nothing to send in Ziina." : `After you’ve sent ${aed(due.fils)} in Ziina.`} ${due.after}</span></div>`; };
 function hostCancelHtml(x) {
   const cancelling = hostActState(x, "cancel");
   if (x.canCancel) return `<p class="noshow"><button type="button" class="link" data-host-act="cancel" data-booking="${x.id}" data-dinner="${selectedId}" data-fk="hc-${x.id}"${cancelling.off}>Cancel booking</button>${cancelling.error}
@@ -1121,15 +1125,16 @@ document.addEventListener("click", async (e) => {
   if (!act || hostActs.get(e.target.dataset.booking)?.busy) return; // the same button can be on screen twice
   const btn = e.target, dinnerId = btn.dataset.dinner, id = btn.dataset.booking, x = bookingsFor(dinnerId)?.bookings.find((b) => b.id === id);
   if (!x) return;
-  const who = `${x.booker.name || "Guest"} · ${x.reference}`;
+  const who = `${x.booker.name || "Guest"} · ${x.reference}`, due = dueOf(x), extra = act === "extra-refunded";
+  if (act !== "cancel" && due?.act !== act) return;
   if (!confirm(act === "cancel"
     ? `Cancel this booking?\n\n${who}\n${seatsWord(x.seats)}\n\nThe seats go back on sale and a refund becomes due. The guest isn’t told now, so please let them know yourself. They get an email once you mark the refund.\n\nThis can’t be undone.`
-    : `${x.test ? "Mark this test booking as refunded? There is nothing to send in Ziina." : "Have you sent this refund in Ziina?"}\n\n${who}\n${aed(x.cancellation.refund.amountFils)}\n\nMarking it as refunded emails the guest and can’t be undone.`)) return;
+    : `${due.test ? "Mark this test booking as refunded? There is nothing to send in Ziina." : "Have you sent this refund in Ziina?"}\n\n${who}\n${aed(due.fils)}${extra && x.refundsNeeded > 1 ? ` in ${x.refundsNeeded} payments` : ""}\n\n${extra ? "The guest isn’t emailed, so please let them know. This can’t be undone." : "Marking it as refunded emails the guest and can’t be undone."}`)) return;
   hostActs.set(id, { act, busy: true });
   btn.disabled = true;
   btn.parentElement.querySelector(".form-error")?.remove();
   try {
-    await api(`/api/admin/dinners/${dinnerId}/bookings/${id}/${act}`, { method: "POST" });
+    await api(`/api/admin/dinners/${dinnerId}/bookings/${id}/${act}`, { method: "POST", ...(extra ? { body: JSON.stringify({ payments: x.refundsNeededIds }) } : {}) });
     hostActs.delete(id);
     toast(act === "cancel" ? "Booking cancelled. The refund is now due." : "Marked as refunded.");
     if (dinnerId !== selectedId || viewName() === "today") {

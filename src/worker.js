@@ -128,9 +128,10 @@ async function admin(req, path, sql, user, env, ctx) {
   if (ns && req.method === "POST" && UUID.test(ns[1]) && UUID.test(ns[2])) return setNoShow(req, sql, ns[1], ns[2]);
 
   // Late cancellations agreed with the guest, and refunds the host has sent in Ziina.
-  const ca = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings\/([0-9a-f-]{36})\/(cancel|refunded)$/);
+  const ca = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings\/([0-9a-f-]{36})\/(cancel|refunded|extra-refunded)$/);
   if (ca && req.method === "POST" && UUID.test(ca[1]) && UUID.test(ca[2]))
-    return ca[3] === "cancel" ? hostCancel(sql, env, ctx, ca[1], ca[2]) : markRefunded(sql, env, ctx, ca[1], ca[2], user);
+    return ca[3] === "cancel" ? hostCancel(sql, env, ctx, ca[1], ca[2])
+      : ca[3] === "extra-refunded" ? markExtraRefunded(sql, ca[1], ca[2], await req.json().catch(() => null), user) : markRefunded(sql, env, ctx, ca[1], ca[2], user);
 
   // Find a booking by the reference a guest quotes ("AB-3E9C303B", any case, with or without "AB-").
   if (path === "/api/admin/bookings" && req.method === "GET") {
@@ -141,12 +142,13 @@ async function admin(req, path, sql, user, env, ctx) {
     const rows = await sql.query(
       `select b.id, b.dinner_id, b.status, b.booker_name, b.seats, b.hold_expires_at, b.hold_expires_at > now() as live,
               (select status from payments where booking_id = b.id order by created_at desc limit 1) as pay_status,
-              (select count(*)::int from payments where booking_id = b.id and resolution = 'refund_needed') as refunds,
+              (select count(*)::int from payments where booking_id = b.id and ${OWED}) as refunds,
+              (select count(*)::int from payments where booking_id = b.id and refunded_at is not null) as refunded,
               (select ${REFUND_STATE} from refunds r where r.booking_id = b.id) as cancel_refund
        from bookings b where b.id::text like $1 order by b.created_at`, [`${hex}%`]);
     return json(rows.map((b) => ({ id: b.id, reference: bookingRef(b.id), dinnerId: b.dinner_id, bookerName: b.booker_name, seats: b.seats,
       status: b.status === "held" && !b.live ? "expired" : b.status, holdExpiresAt: new Date(b.hold_expires_at).toISOString(),
-      payment: paymentOf(b), listed: ["confirmed", "cancelled"].includes(b.status) || (b.status === "held" && b.live) || b.refunds > 0 })));
+      payment: paymentOf(b), listed: ["confirmed", "cancelled"].includes(b.status) || (b.status === "held" && b.live) || b.refunds > 0 || b.refunded > 0 })));
   }
 
   const bm = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings$/);
@@ -793,6 +795,25 @@ async function markRefunded(sql, env, ctx, dinnerId, id, user) {
   return dinnerBookings(sql, dinnerId);
 }
 
+// Host: "I have sent back this late or extra payment in Ziina." The dashboard names the payments it showed her, so one
+// that arrived since stays owed, and a repeat changes nothing. The guest isn't emailed: refund_sent is one per booking
+// and belongs to its cancellation refund.
+async function markExtraRefunded(sql, dinnerId, id, body, user) {
+  const ids = body?.payments;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 50 || !ids.every((x) => typeof x === "string" && UUID.test(x))) return err(400, "Send { payments: [ids] }");
+  const [{ n }] = await sql.query(
+    `with named as (
+       select p.id from payments p join bookings b on b.id = p.booking_id
+       where p.id = any($3::uuid[]) and b.id = $1 and b.dinner_id = $2 and p.resolution = 'refund_needed'),
+     marked as (
+       update payments set refunded_at = now(), refunded_by = $4, updated_at = now()
+       where id in (select id from named) and ${OWED} returning id)
+     select count(*)::int as n from named`, [id, dinnerId, ids, user.email || user.id]);
+  return n ? dinnerBookings(sql, dinnerId) : err(404, "No refund was found for this booking");
+}
+// A late or extra payment the host still has to send back.
+const OWED = "resolution = 'refund_needed' and refunded_at is null";
+
 // A refund row (alias r) is due until the host marks it as refunded; null when there is no row. ('failed' is an old
 // automatic refund Ziina refused: still the host's to send.)
 const REFUND_STATE = "case when r.status <> 'completed' then 'due' else r.status end";
@@ -1214,7 +1235,8 @@ async function setNoShow(req, sql, dinnerId, bookingId) {
 
 // ---------- Host bookings and kitchen (Ticket 06) ----------
 // A booking's payment outcome, reported apart from its booking state. Shared by the dinner's booking list and the
-// reference lookup, so both say the same thing. Needs b.status, b.cancel_refund, b.refunds and b.pay_status (latest payment).
+// reference lookup, so both say the same thing. Needs b.status, b.cancel_refund, b.refunds (late or extra payments owed),
+// b.refunded (those sent back) and b.pay_status (latest payment).
 const PAY = { requires_payment_instrument: "awaiting", requires_user_action: "awaiting", creating: "awaiting",
   pending: "processing", completed: "paid", failed: "failed", canceled: "cancelled" };
 // A cancellation needs the host until she marks its refund. cancel_refund is REFUND_STATE.
@@ -1222,10 +1244,11 @@ const CANCEL_REFUND = { due: "refund_due", completed: "refunded" };
 // paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
 // A cancelled booking reads refunded only once nothing is owed.
 const paymentOf = (b) => b.status === "cancelled" && b.cancel_refund && !(b.cancel_refund === "completed" && b.refunds) ? CANCEL_REFUND[b.cancel_refund]
-  : b.refunds ? (b.status === "confirmed" ? "paid_extra_refund" : "refund_needed") : PAY[b.pay_status] ?? "none";
+  : b.refunds ? (b.status === "confirmed" ? "paid_extra_refund" : "refund_needed")
+  : b.refunded && b.pay_status === "completed" && !["confirmed", "cancelled"].includes(b.status) ? "refunded" : PAY[b.pay_status] ?? "none";
 
 // Bookings that matter to the host for one dinner: confirmed, live holds, and any booking holding a payment resolved
-// as refund_needed (whatever its note says). A refund on a confirmed booking is an extra (duplicate) payment. Booking and payment states are reported separately; the kitchen view is
+// as refund_needed (whatever its note says), which stays listed once it is sent back. A refund on a confirmed booking is an extra (duplicate) payment. Booking and payment states are reported separately; the kitchen view is
 // built from the same guest rows on the client.
 async function dinnerBookings(sql, id) {
   const [[d], rows] = await sql.transaction((tx) => [
@@ -1239,7 +1262,7 @@ async function dinnerBookings(sql, id) {
        from dinners d where d.id = $1`, [id]),
     tx.query(
       `select b.id, b.seats, b.status, b.hold_expires_at > now() as live, b.hold_expires_at, b.created_at,
-              b.booker_name, b.booker_email, b.booker_phone, p.status as pay_status, p.test, x.refunds, x.refunds_fils, x.refund_note,
+              b.booker_name, b.booker_email, b.booker_phone, p.status as pay_status, p.test, x.refunds, x.refunds_fils, x.refund_note, x.refund_ids, x.refunds_test, x.refunded,
               b.cancelled_at, b.cancelled_by, ${REFUND_STATE} as cancel_refund, r.amount_fils as cancel_refund_fils,
               r.seats_released, r.completed_at as refunded_at,
               b.no_show_at, (select starts_at <= now() from dinners where id = b.dinner_id) as started,
@@ -1251,12 +1274,15 @@ async function dinnerBookings(sql, id) {
                         from booking_guests g where g.booking_id = b.id), '[]') as guests
        from bookings b
        left join lateral (select status, test from payments where booking_id = b.id order by created_at desc limit 1) p on true
-       left join lateral (select count(*)::int as refunds, coalesce(sum(amount_fils), 0)::int as refunds_fils, (array_agg(nullif(btrim(note), '') order by created_at desc))[1] as refund_note
-                          from payments where booking_id = b.id and resolution = 'refund_needed') x on true
+       left join lateral (select count(*) filter (where ${OWED})::int as refunds, coalesce(sum(amount_fils) filter (where ${OWED}), 0)::int as refunds_fils,
+                                 (array_agg(nullif(btrim(note), '') order by created_at desc) filter (where ${OWED}))[1] as refund_note,
+                                 coalesce(json_agg(id) filter (where ${OWED}), '[]') as refund_ids, bool_and(test) filter (where ${OWED}) as refunds_test,
+                                 count(refunded_at)::int as refunded
+                          from payments where booking_id = b.id) x on true
        left join refunds r on r.booking_id = b.id
        left join feedback f on f.booking_id = b.id
        where b.dinner_id = $1
-         and (b.status in ('confirmed', 'cancelled') or (b.status = 'held' and b.hold_expires_at > now()) or x.refunds > 0)
+         and (b.status in ('confirmed', 'cancelled') or (b.status = 'held' and b.hold_expires_at > now()) or x.refunds > 0 or x.refunded > 0)
        order by b.created_at`, [id]),
   ], { isolationLevel: "RepeatableRead", readOnly: true });
   if (!d) return err(404, "Dinner not found");
@@ -1285,7 +1311,8 @@ async function dinnerBookings(sql, id) {
       booking: b.status === "held" && !b.live ? "expired" : b.status, // held | confirmed | released | expired
       // paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
       payment: paymentOf(b),
-      refundsNeeded: b.refunds, refundsNeededFils: b.refunds_fils,
+      refundsNeeded: b.refunds, refundsNeededFils: b.refunds_fils, refundsNeededIds: b.refund_ids, refundsNeededTest: !!b.refunds_test,
+      extraRefunded: b.refunded, // late or extra payments already sent back
       cancellation: b.status !== "cancelled" ? null : {
         by: b.cancelled_by, at: new Date(b.cancelled_at).toISOString(), seatsReleased: b.seats_released ?? b.seats,
         refund: b.cancel_refund ? { status: b.cancel_refund, amountFils: b.cancel_refund_fils,
@@ -1327,7 +1354,7 @@ export function validateMenu(b) {
 // A dinner summary from Neon records, not a Ziina payout (Ziina fees and settlement timing are not recorded here).
 // Captured sales: completed payments. Completed refunds: marked as refunded by the host. Balance: captured sales less
 // completed refunds less expenses. Refunds due, and late or extra payments still owed back
-// (resolution refund_needed), are shown but not deducted. Live totals leave out test payments and their refunds;
+// (OWED), are shown but not deducted. Live totals leave out test payments and their refunds;
 // that activity is reported separately as test activity.
 const EXPENSE_MAX_FILS = 100000000; // AED 1,000,000 per line
 
@@ -1383,8 +1410,12 @@ async function cashSummary(sql, id, status = 200) {
     tx.query(
       `select coalesce(sum(p.amount_fils) filter (where not p.test), 0)::int as live_fils, count(*) filter (where not p.test)::int as live_n,
               coalesce(sum(p.amount_fils) filter (where p.test), 0)::int as test_fils, count(*) filter (where p.test)::int as test_n,
-              coalesce(sum(p.amount_fils) filter (where not p.test and p.resolution = 'refund_needed'), 0)::int as owed_fils,
-              count(*) filter (where not p.test and p.resolution = 'refund_needed')::int as owed_n
+              coalesce(sum(p.amount_fils) filter (where not p.test and p.${OWED}), 0)::int as owed_fils,
+              count(*) filter (where not p.test and p.${OWED})::int as owed_n,
+              coalesce(sum(p.amount_fils) filter (where not p.test and p.refunded_at is not null), 0)::int as back_fils,
+              count(*) filter (where not p.test and p.refunded_at is not null)::int as back_n,
+              coalesce(sum(p.amount_fils) filter (where p.test and p.refunded_at is not null), 0)::int as test_back_fils,
+              count(*) filter (where p.test and p.refunded_at is not null)::int as test_back_n
        from payments p join bookings b on b.id = p.booking_id where b.dinner_id = $1 and p.status = 'completed'`, [id]),
     tx.query(
       `select ${REFUND_STATE} as status, p.test is false as live, count(*)::int as n, sum(r.amount_fils)::int as fils
@@ -1401,7 +1432,9 @@ async function cashSummary(sql, id, status = 200) {
     return { fils: r?.fils ?? 0, count: r?.n ?? 0 };
   };
   const expensesFils = expenses.reduce((n, e) => n + e.amount_fils, 0);
-  const completed = refund(true, "completed");
+  // Refunds marked by the host: for cancellations, plus late or extra payments sent back.
+  const plus = (r, fils, n) => ({ fils: r.fils + fils, count: r.count + n });
+  const completed = plus(refund(true, "completed"), pay.back_fils, pay.back_n);
   return json({
     cashVersion: d.cash_version,
     priceFils: d.price_fils,
@@ -1413,7 +1446,7 @@ async function cashSummary(sql, id, status = 200) {
       expensesFils, balanceFils: pay.live_fils - completed.fils - expensesFils,
     },
     test: { capturedFils: pay.test_fils, payments: pay.test_n,
-      refunds: { completed: refund(false, "completed"), due: refund(false, "due") } },
+      refunds: { completed: plus(refund(false, "completed"), pay.test_back_fils, pay.test_back_n), due: refund(false, "due") } },
     expenses: expenses.map((e) => ({ id: e.id, description: e.description, amountFils: e.amount_fils, updatedAt: new Date(e.updated_at).toISOString() })),
   }, status);
 }

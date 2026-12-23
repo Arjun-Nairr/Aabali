@@ -86,8 +86,8 @@ const cancel = async (token, origin = BASE) => {
   const r = await fetch(`${BASE}/api/manage/cancel`, { method: "POST", headers: { "x-manage-token": token, ...(origin ? { origin } : {}) } });
   return { status: r.status, body: await r.json().catch(() => null) };
 };
-const hostPost = async (dinnerId, id, act, { who = "host", origin = BASE } = {}) => {
-  const r = await fetch(`${BASE}/api/admin/dinners/${dinnerId}/bookings/${id}/${act}`, { method: "POST",
+const hostPost = async (dinnerId, id, act, { who = "host", origin = BASE, body: send } = {}) => {
+  const r = await fetch(`${BASE}/api/admin/dinners/${dinnerId}/bookings/${id}/${act}`, { method: "POST", body: send && JSON.stringify(send),
     headers: { ...(who ? { cookie: `fake=${who}` } : {}), ...(origin ? { origin } : {}) } });
   const body = await r.json().catch(() => null);
   return { status: r.status, body, row: body?.bookings?.find((x) => x.id === id) };
@@ -238,6 +238,27 @@ try {
   assert.equal(hD.attention, "Cancelled by the guest; the cancellation refund is complete. An extra payment was received and needs a refund.");
   assert.equal((await state(dup)).refunds, 1, "one cancellation refund; the duplicate payment keeps its own refund_needed record");
   console.log("✓ a cancelled booking that was also paid twice stays in Needs attention for the extra payment after its cancellation refund completes");
+  // 6b. The host marks the extra payment too: host only, only the payments she was shown, once; its own booking only.
+  const markExtra = (payments = hD.refundsNeededIds, opts = {}, d = dupDinner, id = dup) => hostPost(d, id, "extra-refunded", { ...opts, body: { payments } });
+  const extras = () => sql.query("select id, refunded_at, refunded_by from payments where booking_id = $1 and resolution = 'refund_needed' order by created_at", [dup]);
+  assert.equal(hD.refundsNeededTest, true);
+  const [confirmedPay] = await sql.query("select id from payments where booking_id = $1 and resolution = 'confirmed'", [dup]);
+  assert.deepEqual([(await markExtra(undefined, { who: null })).status, (await markExtra(undefined, { who: "guest" })).status, (await markExtra(undefined, { origin: "https://evil.example" })).status,
+    (await markExtra([])).status, (await markExtra(["nope"])).status, (await markExtra(undefined, {}, main)).status, (await markExtra(undefined, {}, main, c)).status,
+    (await markExtra([confirmedPay.id])).status], [401, 403, 403, 400, 400, 404, 404, 404]);
+  assert.equal((await extras())[0].refunded_at, null, "none of those marked it");
+  await sql.query(
+    `insert into payments (booking_id, ziina_id, amount_fils, test, status, resolution, note)
+     values ($1, $2, 52000, true, 'completed', 'refund_needed', 'Booking was already paid by another payment')`, [dup, `pi_verify08_third_${dup}`]); // arrives after she looked
+  const xs = await Promise.all([...Array(4)].map(() => markExtra()));
+  const [x1, x2] = await extras();
+  assert.deepEqual([xs.every((r) => r.status === 200), x1.refunded_by, !!x1.refunded_at, x2.refunded_at], [true, "host@example.test", true, null], "the newer payment stays owed");
+  assert.deepEqual([xs[0].row.payment, xs[0].row.refundsNeeded, xs[0].row.refundsNeededIds, xs[0].row.extraRefunded], ["refund_needed", 1, [x2.id], 1]);
+  const last = await markExtra([x2.id]);
+  assert.deepEqual([last.row.payment, last.row.attention, last.row.refundsNeeded], ["refunded", null, 0], "nothing owed any more");
+  await markExtra();
+  assert.deepEqual((await extras())[0], x1, "a repeat changes nothing");
+  console.log("✓ mark a late or extra payment as refunded: host only; needs the payments shown; another booking's or a confirming payment is refused; 4 clicks mark it once; a payment that arrives meanwhile stays owed");
 
   // 7. Host email: the reply is lost; the scheduled job retries it with the same request, with no second guest submission.
   hostMode = "slowLost";

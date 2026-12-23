@@ -214,6 +214,9 @@ alter table dinners alter column address set not null;
 alter table bookings drop constraint if exists bookings_cancelled_by_check;
 alter table bookings add constraint bookings_cancelled_by_check check (cancelled_by in ('buyer', 'host'));
 alter table refunds add column if not exists marked_by text;
+-- The same mark for a late or extra payment (resolution refund_needed): owed until refunded_at is set.
+alter table payments add column if not exists refunded_at timestamptz;
+alter table payments add column if not exists refunded_by text;
 
 
 -- The private dinner photo album tables are in db/album.sql (applied on its own: npm run db:setup -- --album).

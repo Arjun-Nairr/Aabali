@@ -184,6 +184,18 @@ try {
   assert.deepEqual([c.live.refunds.completed, c.live.refunds.due.count, c.live.balanceFils], [{ fils: 52000, count: 1 }, 0, 0], "marked twice, deducted once");
   console.log("✓ a refund due is not deducted until the host marks it as refunded (once, however often she presses); a test payment's refund never reaches the live totals");
 
+  // 8. A late or extra payment is deducted once the host marks it as refunded; a test one never reaches the live totals.
+  const E = await dinner(26000); dinnerIds.push(E);
+  await booking(E, 1, 26000, { extra: true });
+  await booking(E, 1, 26000, { extra: true, test: true });
+  let e = (await cashOf(E)).body;
+  assert.deepEqual([e.live.capturedFils, e.live.owedBack.fils, e.live.balanceFils], [52000, 26000, 52000]);
+  for (const x of (await call(`/api/admin/dinners/${E}/bookings`)).body.bookings)
+    for (let i = 0; i < 2; i++) assert.equal((await call(`/api/admin/dinners/${E}/bookings/${x.id}/extra-refunded`, { method: "POST", body: { payments: x.refundsNeededIds } })).status, 200);
+  e = (await cashOf(E)).body;
+  assert.deepEqual([e.live.refunds.completed, e.live.owedBack.count, e.live.balanceFils, e.test.refunds.completed], [{ fils: 26000, count: 1 }, 0, 26000, { fils: 26000, count: 1 }]);
+  console.log("✓ an extra payment is deducted once, when marked as refunded; a test one stays out of the live totals");
+
   console.log("\nAll Ticket 11 checks passed.");
 } finally {
   if (dinnerIds.length) {

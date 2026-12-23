@@ -92,6 +92,21 @@ try {
   assert.deepEqual([Z.capacity, Z.confirmedSeats, Z.heldSeats, Z.bookings.map((b) => b.id)], [8, 4, 0, [other]], "the other dinner sees only its own");
   console.log("✓ per dinner: confirmed seats of capacity and live holds; the list leaves out expired and released holds and other dinners");
 
+  // 2b. A late payment marked as refunded: no longer needs the host, but stays listed as refunded.
+  const lateRow = A.bookings.find((b) => b.id === late);
+  const markLate = await fetch(`${BASE}/api/admin/dinners/${a.id}/bookings/${late}/extra-refunded`, { method: "POST",
+    headers: { cookie: "fake=host", origin: BASE }, body: JSON.stringify({ payments: lateRow.refundsNeededIds }) });
+  const lateDone = (await markLate.json()).bookings.find((b) => b.id === late);
+  assert.deepEqual([markLate.status, lateDone.booking, lateDone.payment, lateDone.attention, lateDone.extraRefunded], [200, "released", "refunded", null, 1]);
+  const lateFound = (await get(`/api/admin/bookings?ref=${lateDone.reference}`)).body[0];
+  assert.deepEqual([lateFound.payment, lateFound.listed], ["refunded", true], "the reference lookup agrees");
+  const doubleRow = A.bookings.find((b) => b.id === double);
+  const markDouble = await fetch(`${BASE}/api/admin/dinners/${a.id}/bookings/${double}/extra-refunded`, { method: "POST",
+    headers: { cookie: "fake=host", origin: BASE }, body: JSON.stringify({ payments: doubleRow.refundsNeededIds }) });
+  const doubleDone = (await markDouble.json()).bookings.find((b) => b.id === double);
+  assert.deepEqual([doubleDone.booking, doubleDone.payment, doubleDone.attention], ["confirmed", "paid", null], "paid twice: still booked and paid");
+  console.log("✓ a late payment marked as refunded stays listed as refunded; a booking paid twice stays confirmed and paid");
+
   // 3. Booking and payment states are separate; a paid booking that could not be confirmed needs attention.
   const by = Object.fromEntries(A.bookings.map((b) => [b.id, b]));
   assert.deepEqual([by[paid].booking, by[paid].payment, by[paid].attention], ["confirmed", "paid", null]);
