@@ -1,7 +1,7 @@
-// Ticket 08 checks: guest cancellation through the private Manage Booking link, seat release, one simulated refund,
-// and the host notice (dashboard API and host email to a stand-in for Resend; nothing is really sent). Runs the real
-// Worker three times, once per simulated refund outcome (pending, completed, failed), on the dev database. Creates its
-// own VERIFY-08 dinners and bookings and deletes only those afterwards. Usage: npm run verify:cancel
+// Ticket 08 checks: cancellation by the guest (private Manage Booking link) or the host, seat release, the one refund the
+// host then sends in Ziina and marks, and the host and guest emails (to a stand-in for Resend; nothing is really sent).
+// The site must never ask Ziina for a refund: any request to the Ziina stand-in fails the run. Runs the real Worker on
+// the dev database. Creates its own VERIFY-08 dinners and bookings and deletes only those afterwards. Usage: npm run verify:cancel
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
@@ -50,37 +50,19 @@ const auth = createServer((req, res) => {
   res.end(JSON.stringify(who ? { user: { id: `verify-${who}`, email: `${who}@example.test` }, session: {} } : null));
 }).listen(8794, "127.0.0.1");
 
-// Ticket 03: Ziina refund stand-in (POST /refund, GET /refund/:id, fields as docs.ziina.com). A refund is stored under the
-// client-generated id it was created with. zMode: "ok" | "lost" (create it, then lose the reply) | "refuse" (400).
-const zRefunds = new Map(), zCreates = [];
-let zMode = "ok", zStatus = "pending";
-const ziina = createServer(async (req, res) => {
-  let raw = "";
-  for await (const c of req) raw += c;
-  res.setHeader("content-type", "application/json");
-  if (req.headers.authorization !== "Bearer verify-key") return res.writeHead(401).end("{}");
-  if (req.method === "POST" && req.url === "/refund") {
-    const body = JSON.parse(raw);
-    zCreates.push(body);
-    if (zMode === "refuse") return res.writeHead(400).end(JSON.stringify({ code: "INSUFFICIENT_BALANCE", message: "Not enough balance" }));
-    if (zMode === "dropped") return res.writeHead(503).end("{}"); // no answer, and nothing was created
-    // "otherId": Ziina keeps the refund under an id of its own instead of ours.
-    const id = zMode === "otherId" ? `zr_${zRefunds.size + 1}` : body.id;
-    const r = zRefunds.get(id) ?? { id, payment_intent_id: body.payment_intent_id, amount: body.amount,
-      currency_code: body.currency_code, status: zStatus, created_at: String(Date.now()), error: null };
-    zRefunds.set(id, r);
-    if (zMode === "lost") return res.writeHead(503).end("{}");
-    return res.end(JSON.stringify(r));
-  }
-  const r = req.method === "GET" && zRefunds.get(decodeURIComponent(req.url.replace("/refund/", "")));
-  if (r) return res.end(JSON.stringify(r));
-  res.writeHead(400).end(JSON.stringify({ code: "REFUND_NOT_FOUND", message: "We are unable to find this refund." }));
+// Ziina stand-in: records every request about a refund. (The scheduled job may also re-read older unpaid test payments;
+// it gets no usable answer here, so those stay as they are.)
+const zRefundCalls = [];
+const ziina = createServer((req, res) => {
+  if (/refund/.test(req.url)) zRefundCalls.push(`${req.method} ${req.url}`);
+  res.writeHead(503, { "content-type": "application/json" }).end("{}");
 }).listen(8780, "127.0.0.1");
+const WEBHOOK_SECRET = "verify-08-webhook-secret";
 
 let worker = null;
-async function startWorker(outcome, extra = ["--var", "ZIINA_REFUNDS:false"]) {
+async function startWorker(extra = []) {
   worker = spawn("npx", ["wrangler", "dev", "--port", "8796", "--ip", "127.0.0.1", "--test-scheduled",
-    "--var", `MANAGE_LINK_SECRET:${SECRET}`, "--var", `SITE_URL:${BASE}`, "--var", `SIMULATED_REFUND_OUTCOME:${outcome}`,
+    "--var", `MANAGE_LINK_SECRET:${SECRET}`, "--var", `SITE_URL:${BASE}`, "--var", "ZIINA_API_URL:http://127.0.0.1:8780", "--var", "ZIINA_API_KEY:verify-key",
     "--var", "RESEND_API_URL:http://127.0.0.1:8793", "--var", "RESEND_API_KEY:verify-key", "--var", "HOST_NOTIFY_EMAIL:host@example.test",
     "--var", `REFUND_TEST_SCOPE:${MARK}`, "--var", `REMINDER_TEST_SCOPE:${MARK}`, "--var", "NEON_AUTH_URL:http://127.0.0.1:8794", "--var", "HOST_USER_IDS:verify-host", ...extra], { shell: true, stdio: "ignore" });
   for (let i = 0; ; i++) {
@@ -103,6 +85,12 @@ const view = async (token) => {
 const cancel = async (token, origin = BASE) => {
   const r = await fetch(`${BASE}/api/manage/cancel`, { method: "POST", headers: { "x-manage-token": token, ...(origin ? { origin } : {}) } });
   return { status: r.status, body: await r.json().catch(() => null) };
+};
+const hostPost = async (dinnerId, id, act, { who = "host", origin = BASE } = {}) => {
+  const r = await fetch(`${BASE}/api/admin/dinners/${dinnerId}/bookings/${id}/${act}`, { method: "POST",
+    headers: { ...(who ? { cookie: `fake=${who}` } : {}), ...(origin ? { origin } : {}) } });
+  const body = await r.json().catch(() => null);
+  return { status: r.status, body, row: body?.bookings?.find((x) => x.id === id) };
 };
 const state = async (id) => (await sql.query(
   `select b.status, b.updated_at, (select count(*)::int from refunds where booking_id = b.id) as refunds,
@@ -144,16 +132,16 @@ try {
   const edgeIn = await booking(await dinner("7 days 2 minutes"), 1, "Ivy");
   const edgeOut = await booking(await dinner("7 days -2 minutes"), 1, "Oto");
   const closing = await booking(await dinner("7 days 1 minute"), 1, "Cal");
-  const y = await booking(await dinner("40 days"), 3, "Yan");
-  const f = await booking(await dinner("40 days"), 2, "Fay");
   const lostB = await booking(await dinner("40 days"), 1, "Lea");   // host email: reply lost, then retried by the schedule
   const sweepB = await booking(await dinner("40 days"), 1, "Sol");  // host email: uncertain past the retry window
-  const zDinner = await dinner("40 days", 4);
-  const z1 = await booking(zDinner, 2, "Zia");   // Ticket 03: Ziina test refund
-  const z2 = await booking(zDinner, 1, "Zed");   // create reply lost, found by a later run
-  const z3 = await booking(await dinner("40 days"), 1, "Zoe"); // Ziina refuses the refund
-  const z4 = await booking(await dinner("40 days"), 1, "Zak"); // no answer and nothing created: ambiguous, host review
-  const z5 = await booking(await dinner("40 days"), 1, "Zen"); // Ziina answers with an id of its own
+  const mDinner = await dinner("40 days", 6);
+  const m1 = await booking(mDinner, 2, "Mia");  // by hand: cancelled by the guest, marked by the host
+  const m2 = await booking(mDinner, 1, "Max");  // by hand: the guest email's reply is lost
+  const m3 = await booking(mDinner, 1, "Moe");  // an automatic refund Ziina refused before Dec 2026: the host's to send
+  const mLateDinner = await dinner("2 days");
+  const mLate = await booking(mLateDinner, 2, "Lia"), mHeld = await booking(mLateDinner, 1, "Hob", "held");
+  const mPastDinner = await dinner("-1 hour");
+  const mPast = await booking(mPastDinner, 1, "Pia");
   const dupDinner = await dinner("40 days");
   const dup = await booking(dupDinner, 2, "Dov");                    // paid twice: also owes a duplicate-payment refund
   await sql.query(
@@ -162,8 +150,8 @@ try {
     [dup, `pi_verify08_extra_${dup}`]);
   await sql.query("update dinners set price_fils = 99900 where id = $1", [main]); // refunds use the original charge
 
-  // ---------------- Phase 1: the simulated provider leaves refunds pending ----------------
-  await startWorker("pending");
+  // ---------------- Phase 1: cancelling (no webhook secret configured) ----------------
+  await startWorker();
 
   // 1. Opening the link and the preview change nothing.
   const before = await state(a);
@@ -217,7 +205,7 @@ try {
     body: JSON.stringify({ dinnerId: main, seats: 2 }) });
   assert.equal(holdR.status, 201, "and another buyer can hold them");
   const again = await cancel(sign(a));
-  assert.deepEqual([again.status, again.body.justCancelled, again.body.cancellation.refund], [200, false, { status: "pending", amountFils: 52000, simulated: true }]);
+  assert.deepEqual([again.status, again.body.justCancelled, again.body.cancellation.refund], [200, false, { status: "due", amountFils: 52000, test: true }]);
   assert.deepEqual([(await state(a)).status, (await state(a)).refunds, (await state(a)).refund_fils], ["cancelled", 1, 52000]);
   assert.equal(await seatsLeft(main), 0, "seats were released once: 2 back, now held by the new buyer, never more");
   assert.equal((await view(sign(a))).body.status, "cancelled", "the link still opens, read-only, to follow the refund");
@@ -226,42 +214,27 @@ try {
   // 5. The host sees who cancelled and the refund state; one host email.
   let H = await hostView(main), hA = H.bookings.find((x) => x.id === a);
   assert.equal(H.confirmedSeats, 1);
-  assert.deepEqual([hA.booking, hA.payment, hA.cancellation.by, hA.cancellation.seatsReleased, hA.booker.name], ["cancelled", "refund_pending", "buyer", 2, "Ana"]);
-  assert.match(hA.attention, /^Cancelled by the guest; 2 seats released\. The simulated refund is pending\.$/);
-  assert.deepEqual([hA.needsAction, hA.cancellation.refund.needsReview], [false, false], "an ordinary pending refund is waited for, not acted on");
-  // The same pending cancellation refund with an extra payment still owed: the extra refund needs the host now.
-  const [extraPay] = await sql.query(`insert into payments (booking_id, amount_fils, test, status, resolution, note)
-    values ($1, 52000, true, 'completed', 'refund_needed', 'Booking was already paid by another payment') returning id`, [a]);
-  const hAx = (await hostView(main)).bookings.find((x) => x.id === a);
-  assert.deepEqual([hAx.payment, hAx.refundsNeeded, hAx.needsAction, hAx.cancellation.refund.needsReview], ["refund_pending", 1, true, false],
-    "an extra payment to refund stays actionable while the cancellation refund is pending");
-  await sql.query("delete from payments where id = $1", [extraPay.id]);
+  assert.deepEqual([hA.booking, hA.payment, hA.cancellation.by, hA.cancellation.seatsReleased, hA.booker.name], ["cancelled", "refund_due", "buyer", 2, "Ana"]);
+  assert.equal(hA.attention, "Cancelled by the guest; 2 seats released. A refund of AED 520 is due. It’s a test booking, so there’s nothing to send in Ziina. Just mark it as refunded.");
   await waitFor(() => hostEmails(a).length > 0, "the host email (sent after the response)");
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal(hostEmails(a).length, 1, "one host email for 6 submissions");
   const mail = hostEmails(a)[0].body;
   assert.deepEqual(mail.to, ["host@example.test"]);
-  assert.match(mail.subject, /^Cancellation · AB-[0-9A-F]{8} · 2 seats released$/);
-  assert.ok(mail.text.includes("Ana cancelled booking") && mail.text.includes("Seats released to sale: 2 seats") && mail.text.includes("AED 520, simulated (test policy)"));
-  console.log("✓ host dashboard: Ana cancelled, 2 seats released, refund pending (needs attention); one host email naming who and how many seats");
-  stopWorker();
-
-  // ---------------- Phase 2: the provider completes refunds ----------------
-  await startWorker("completed");
-  await fetch(`${BASE}/__scheduled`);
-  assert.deepEqual([(await state(a)).refund, (await state(a)).refunds], ["completed", 1], "the scheduled check resolved the pending refund, no new one");
-  const yR = await cancel(sign(y));
-  assert.deepEqual([yR.body.status, yR.body.cancellation.refund.status, yR.body.cancellation.refund.amountFils], ["cancelled", "completed", 78000]);
-  H = await hostView(main); hA = H.bookings.find((x) => x.id === a);
-  assert.deepEqual([hA.payment, hA.attention], ["refunded", null], "completed refunds leave the attention list");
+  assert.match(mail.subject, /^Cancellation · AB-[0-9A-F]{8} · AED 520 refund due$/);
+  assert.ok(mail.text.includes("Ana cancelled booking") && mail.text.includes("Seats released to sale: 2 seats") && mail.text.includes("Refund due: AED 520 (test payment, no money moves). Press Mark as refunded"));
+  console.log("✓ host dashboard: Ana cancelled, 2 seats released, refund due (needs attention); one host email naming who, how many seats and how much");
 
   // 6. One booking, two refund obligations: the cancellation refund completes, the duplicate payment's stays visible.
   const before6 = (await hostView(dupDinner)).bookings.find((x) => x.id === dup);
   assert.equal(before6.attention, "Booking confirmed. An extra payment was received and needs a refund.");
   const dupR = await cancel(sign(dup));
-  assert.deepEqual([dupR.body.status, dupR.body.cancellation.refund.status, dupR.body.cancellation.refund.amountFils], ["cancelled", "completed", 52000]);
+  assert.deepEqual([dupR.body.status, dupR.body.cancellation.refund.status, dupR.body.cancellation.refund.amountFils], ["cancelled", "due", 52000]);
+  const hBoth = (await hostView(dupDinner)).bookings.find((x) => x.id === dup);
+  assert.ok(hBoth.attention.includes("is due.") && hBoth.attention.endsWith("An extra payment was received and needs a refund."), "both are shown");
+  assert.equal((await hostPost(dupDinner, dup, "refunded")).status, 200);
   const hD = (await hostView(dupDinner)).bookings.find((x) => x.id === dup);
-  assert.deepEqual([hD.booking, hD.payment, hD.refundsNeeded], ["cancelled", "refunded", 1]);
+  assert.deepEqual([hD.booking, hD.payment, hD.cancellation.refund.status, hD.refundsNeeded, hD.refundsNeededFils], ["cancelled", "refund_needed", "completed", 1, 52000]);
   assert.equal(hD.attention, "Cancelled by the guest; the cancellation refund is complete. An extra payment was received and needs a refund.");
   assert.equal((await state(dup)).refunds, 1, "one cancellation refund; the duplicate payment keeps its own refund_needed record");
   console.log("✓ a cancelled booking that was also paid twice stays in Needs attention for the extra payment after its cancellation refund completes");
@@ -269,21 +242,21 @@ try {
   // 7. Host email: the reply is lost; the scheduled job retries it with the same request, with no second guest submission.
   hostMode = "slowLost";
   const t0 = Date.now(), lR = await cancel(sign(lostB)), took = Date.now() - t0;
-  assert.deepEqual([lR.status, lR.body.justCancelled, lR.body.cancellation.refund.status], [200, true, "completed"]);
+  assert.deepEqual([lR.status, lR.body.justCancelled, lR.body.cancellation.refund.status], [200, true, "due"]);
   assert.ok(took < 3000, `the cancellation answered in ${took} ms, without waiting for the 4-second email`);
   await waitFor(async () => (await hostDelivery(lostB))?.last_error, "the lost reply to be recorded");
   hostMode = "ok";
   assert.deepEqual(await hostDelivery(lostB), { status: "sending", attempts: 1, stored: true, last_error: "503: service_unavailable" });
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   assert.equal(hostEmails(lostB).length, 1, "no retry within 2 minutes of the last attempt");
   await sql.query("update email_deliveries set updated_at = now() - interval '3 minutes' where booking_id = $1", [lostB]);
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   const [l1, l2] = hostEmails(lostB);
   assert.equal(hostEmails(lostB).length, 2, "the schedule retried once");
   assert.deepEqual([l2.key, l2.raw], [l1.key, l1.raw], "same idempotency key and the exact same request");
   assert.equal(delivered.filter((k) => k === l1.key).length, 1, "the provider delivered it once");
   assert.deepEqual(await hostDelivery(lostB), { status: "sent", attempts: 2, stored: false, last_error: null }, "stored request cleared");
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   assert.equal(hostEmails(lostB).length, 2, "nothing more once sent");
   // Retries end: an answer still unknown past the 23-hour window closes as failed and the stored request is cleared.
   hostMode = "slowLost";
@@ -291,118 +264,107 @@ try {
   await waitFor(async () => (await hostDelivery(sweepB))?.last_error, "the second lost reply");
   hostMode = "ok";
   await sql.query("update email_deliveries set created_at = now() - interval '24 hours', updated_at = now() - interval '24 hours' where booking_id = $1", [sweepB]);
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   assert.deepEqual(await hostDelivery(sweepB), { status: "failed", attempts: 5, stored: false, last_error: "Delivery could not be confirmed. Review in Resend." });
   assert.equal(hostEmails(sweepB).length, 1, "not retried after the window");
   console.log(`✓ host email: the cancellation answered in ${took} ms without waiting; a lost reply is retried by the schedule (no second guest submission) with the same key and request, delivered once, and the stored request cleared; past 23 h it closes as failed`);
-  stopWorker();
-
-  // ---------------- Phase 3: the provider fails refunds ----------------
-  await startWorker("failed");
-  const fR = await cancel(sign(f));
-  assert.deepEqual([fR.body.status, fR.body.cancellation.refund.status], ["cancelled", "failed"]);
-  await cancel(sign(f));
-  await fetch(`${BASE}/__scheduled`);
-  assert.deepEqual([(await state(f)).refund, (await state(f)).refunds], ["failed", 1], "a failed refund is not retried or duplicated automatically");
-  const fDinner = (await sql.query("select dinner_id from bookings where id = $1", [f]))[0].dinner_id;
-  const hF = (await hostView(fDinner)).bookings.find((x) => x.id === f);
-  assert.deepEqual([hF.booking, hF.payment], ["cancelled", "refund_failed"]);
-  assert.match(hF.attention, /The simulated refund failed and needs following up\.$/);
-  await waitFor(() => hostEmails(f).length > 0, "Fay's host email");
-  assert.equal(hostEmails(f).length, 1);
-  console.log("✓ refund states: pending → completed by the scheduled check; completed straight away; failed stays failed and needs the host; booking status stays 'cancelled' throughout");
   // Ticket 03: with no signing secret configured, every webhook is refused, signed or not.
-  const WEBHOOK_SECRET = "verify-08-webhook-secret";
   const signedHook = (body, secret = WEBHOOK_SECRET) => fetch(`${BASE}/api/ziina/webhook`, { method: "POST", body,
     headers: { "content-type": "application/json", ...(secret ? { "x-hmac-signature": createHmac("sha256", secret).update(body).digest("hex") } : {}) } });
   const anyHook = JSON.stringify({ event: "refund.status.updated", data: { id: "x" } });
   assert.deepEqual([(await signedHook(anyHook)).status, (await signedHook(anyHook, null)).status], [503, 503]);
   stopWorker();
 
-  // ---------------- Phase 4 (Ticket 03): refunds through Ziina (stand-in) ----------------
-  await startWorker("completed", ["--var", "ZIINA_REFUNDS:true", "--var", "ZIINA_API_URL:http://127.0.0.1:8780", "--var", "ZIINA_API_KEY:verify-key",
-    "--var", `ZIINA_WEBHOOK_SECRET:${WEBHOOK_SECRET}`]);
-  const refundRow = async (id) => (await sql.query("select id, status, simulated, provider_id, attempts, last_error, amount_fils from refunds where booking_id = $1", [id]))[0];
-  const zOf = (r) => zCreates.filter((c) => c.id === r.id);
-  const zLeft = await seatsLeft(zDinner);
-  await Promise.all([...Array(5)].map(() => cancel(sign(z1))));
-  await cancel(sign(z1));
-  let r1 = await refundRow(z1);
-  assert.equal(r1.simulated, false, "a Ziina refund, not simulated");
-  assert.equal(zOf(r1).length, 1, "6 submissions: one refund created at Ziina");
-  assert.deepEqual(zOf(r1)[0], { id: r1.id, payment_intent_id: `pi_verify08_${z1}`, amount: 52000, currency_code: "AED", test: true });
-  assert.deepEqual([r1.status, r1.provider_id], ["pending", r1.id], "Ziina's pending state recorded");
-  assert.equal(await seatsLeft(zDinner), zLeft + 2, "seats back on sale");
-  assert.equal((await hostView(zDinner)).bookings.find((b) => b.id === z1).payment, "refund_pending");
-  // Ziina completes it: a refund.status.updated webhook prompts a read, and only Ziina's answer changes the state.
-  const hookBody = JSON.stringify({ event: "refund.status.updated", data: { id: r1.id, status: "completed" } });
-  const hook = () => signedHook(hookBody);
-  assert.deepEqual([(await signedHook(hookBody, null)).status, (await signedHook(hookBody, "wrong-secret")).status], [401, 401],
-    "unsigned or wrongly signed webhooks are refused");
-  assert.equal((await hook()).status, 200);
-  assert.equal((await refundRow(z1)).status, "pending", "the webhook body alone changes nothing");
-  zRefunds.get(r1.id).status = "completed";
-  await Promise.all([hook(), hook()]);
-  r1 = await refundRow(z1);
-  assert.equal(r1.status, "completed");
-  const zb = (await hostView(zDinner)).bookings.find((b) => b.id === z1);
-  assert.deepEqual([zb.payment, zb.cancellation.refund.simulated, zb.cancellation.refund.amountFils], ["refunded", false, 52000]);
-  assert.equal((await view(sign(z1))).body.cancellation.refund.status, "completed");
-  assert.equal(zOf(r1).length, 1, "still one refund at Ziina");
-  console.log("✓ Ziina refunds (stand-in): 6 submissions create one refund at Ziina for the original charge (AED 520, AED, test) under the refund's own id; seats back on sale; pending until Ziina reports completed (a webhook prompts a read, its body alone changes nothing); host and Manage Booking show it");
+  // ---------------- Phase 2: the host sends the refund and marks it ----------------
+  const guestEmails = (id) => emails.filter((e) => e.key === `refund_sent/${id}`);
+  const refundRow = async (id) => (await sql.query("select id, status, amount_fils, marked_by from refunds where booking_id = $1", [id]))[0];
+  await startWorker(["--var", `ZIINA_WEBHOOK_SECRET:${WEBHOOK_SECRET}`]);
+  const mLeft = await seatsLeft(mDinner);
+  await Promise.all([...Array(5)].map(() => cancel(sign(m1))));
+  const m1Again = await cancel(sign(m1));
+  const rowId = (await refundRow(m1)).id;
+  assert.equal((await signedHook(anyHook, null)).status, 401);
+  assert.equal((await signedHook(JSON.stringify({ event: "refund.status.updated", data: { id: rowId, status: "completed" } }))).status, 200, "accepted and ignored");
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
+  const m1Row = await refundRow(m1);
+  assert.deepEqual([m1Row.status, m1Row.amount_fils, m1Row.marked_by], ["pending", 52000, null], "waits for the host");
+  assert.deepEqual(m1Again.body.cancellation.refund, { status: "due", amountFils: 52000, test: true });
+  assert.equal(await seatsLeft(mDinner), mLeft + 2);
+  const m1Host = (await hostView(mDinner)).bookings.find((x) => x.id === m1);
+  assert.deepEqual([m1Host.booking, m1Host.payment, m1Host.cancellation.refund.status], ["cancelled", "refund_due", "due"]);
+  assert.equal(m1Host.attention, "Cancelled by the guest; 2 seats released. A refund of AED 520 is due. It’s a test booking, so there’s nothing to send in Ziina. Just mark it as refunded.");
+  const found = await (await fetch(`${BASE}/api/admin/bookings?ref=${m1Host.reference}`, { headers: { cookie: "fake=host" } })).json();
+  assert.equal(found[0].payment, "refund_due", "the reference lookup says the same");
+  await waitFor(() => hostEmails(m1).length > 0, "Mia's host email");
+  assert.ok(hostEmails(m1)[0].body.text.includes("Refund due: AED 520 (test payment, no money moves). Press Mark as refunded"));
+  assert.match(hostEmails(m1)[0].body.subject, /AED 520 refund due$/);
+  assert.equal(guestEmails(m1).length, 0, "the guest isn't told it was sent");
+  console.log("✓ by hand: cancelling (6 submissions), a webhook and the scheduled job leave one refund due and tell the guest nothing was sent; it needs the host, whose email says AED 520 is due");
 
-  // A lost create reply: a later run (after the 1-minute claim) finds it by its id instead of creating it again.
-  zMode = "lost";
-  await cancel(sign(z2));
-  zMode = "ok";
-  let r2 = await refundRow(z2);
-  assert.deepEqual([r2.status, r2.provider_id, r2.attempts, zOf(r2).length], ["pending", null, 1, 1]);
-  await fetch(`${BASE}/__scheduled`);
-  assert.equal(zOf(r2).length, 1, "no second create within a minute");
-  await sql.query("update refunds set updated_at = now() - interval '2 minutes' where id = $1", [r2.id]);
-  await Promise.all([fetch(`${BASE}/__scheduled`), fetch(`${BASE}/__scheduled`)]);
-  r2 = await refundRow(z2);
-  assert.deepEqual([r2.status, r2.provider_id, zOf(r2).length], ["pending", r2.id, 1], "found by its id, not created again");
-  // Ziina refuses a refund: failed straight away, shown to the host.
-  zMode = "refuse";
-  await cancel(sign(z3));
-  zMode = "ok";
-  const r3 = await refundRow(z3);
-  assert.deepEqual([r3.status, r3.last_error], ["failed", "Ziina 400: INSUFFICIENT_BALANCE"]);
-  const z3Dinner = (await sql.query("select dinner_id from bookings where id = $1", [z3]))[0].dinner_id;
-  assert.equal((await hostView(z3Dinner)).bookings[0].payment, "refund_failed");
-  console.log("✓ Ziina refunds (stand-in): a lost create reply is found by its id on a later run and never created twice; a refused refund fails at once and is shown to the host");
+  // Marking: host only, once, one guest email.
+  assert.deepEqual([(await hostPost(mDinner, m1, "refunded", { who: null })).status, (await hostPost(mDinner, m1, "refunded", { who: "guest" })).status,
+    (await hostPost(mDinner, m1, "refunded", { origin: "https://evil.example" })).status, (await hostPost(mLateDinner, m1, "refunded")).status,
+    (await hostPost(mDinner, m2, "refunded")).status], [401, 403, 403, 404, 404]);
+  assert.equal((await refundRow(m1)).status, "pending");
+  const marks = await Promise.all([...Array(5)].map(() => hostPost(mDinner, m1, "refunded")));
+  const [first] = await sql.query("select status, completed_at, marked_by from refunds where booking_id = $1", [m1]);
+  assert.deepEqual([first.status, first.marked_by], ["completed", "host@example.test"]);
+  const markAgain = await hostPost(mDinner, m1, "refunded");
+  assert.ok([...marks, markAgain].every((r) => r.status === 200 && r.row.payment === "refunded" && r.row.attention === null));
+  assert.deepEqual((await sql.query("select status, completed_at, marked_by from refunds where booking_id = $1", [m1]))[0], first, "marked once");
+  await waitFor(() => guestEmails(m1).length > 0, "Mia's refund email");
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
+  assert.equal(guestEmails(m1).length, 1, "one guest email for 6 clicks and a scheduled run");
+  assert.equal((await hostView(mDinner)).bookings.find((x) => x.id === m1).cancellation.refund.email, "sent", "the host sees the email went out");
+  assert.deepEqual(guestEmails(m1)[0].body.to, ["guest08@example.test"]);
+  for (const part of [guestEmails(m1)[0].body.text, guestEmails(m1)[0].body.html])
+    assert.ok(part.includes("our refund has been marked as sent. This is a test booking, so no money moves.") && !part.includes("Your bank"), "a test payment says so");
+  assert.ok(guestEmails(m1)[0].body.subject.startsWith("Test booking: ") && guestEmails(m1)[0].body.text.includes("Refund: AED 520"));
+  assert.equal((await view(sign(m1))).body.cancellation.refund.status, "completed");
+  // A lost reply is retried by the schedule with the same request, and delivered once. This one is a live payment.
+  await sql.query("update payments set test = false where booking_id = $1", [m2]);
+  await cancel(sign(m2));
+  assert.ok((await hostView(mDinner)).bookings.find((x) => x.id === m2).attention.endsWith("Send it in Ziina, then mark it as refunded."), "a live refund is sent in Ziina");
+  await waitFor(async () => (await hostDelivery(m2))?.status === "sent", "Max's host email");
+  hostMode = "slowLost";
+  await hostPost(mDinner, m2, "refunded");
+  await waitFor(async () => (await sql.query("select last_error from email_deliveries where booking_id = $1 and kind = 'refund_sent'", [m2]))[0]?.last_error, "the lost refund email reply");
+  hostMode = "ok";
+  assert.equal((await hostView(mDinner)).bookings.find((x) => x.id === m2).cancellation.refund.email, "sending", "and sees when it isn't confirmed");
+  await sql.query("update email_deliveries set updated_at = now() - interval '3 minutes' where booking_id = $1", [m2]);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
+  assert.deepEqual([guestEmails(m2).length, new Set(guestEmails(m2).map((e) => e.raw)).size, delivered.filter((k) => k === `refund_sent/${m2}`).length], [2, 1, 1]);
+  assert.ok(guestEmails(m2)[0].body.text.includes("Your refund has been sent. Your bank may take 5–7 business days to show it.")
+    && !/test/i.test(guestEmails(m2)[0].body.text + guestEmails(m2)[0].body.subject), "a live one doesn't mention a test");
+  console.log("✓ mark as refunded: signed out 401, non-host and cross-site 403, another dinner or no refund 404; 6 clicks make one change (time and host recorded) and one guest email; a lost email reply is retried once and delivered once");
 
-  // Ambiguous: no answer, and Ziina has no record of it. It is never created again; it stays pending with a note
-  // in Needs attention until the host checks Ziina.
-  zMode = "dropped";
-  await cancel(sign(z4));
-  zMode = "ok";
-  let r4 = await refundRow(z4);
-  await sql.query("update refunds set updated_at = now() - interval '2 minutes' where id = $1", [r4.id]);
-  await Promise.all([fetch(`${BASE}/__scheduled`), fetch(`${BASE}/__scheduled`)]);
-  await sql.query("update refunds set updated_at = now() - interval '2 minutes' where id = $1", [r4.id]);
-  await fetch(`${BASE}/__scheduled`);
-  r4 = await refundRow(z4);
-  assert.deepEqual([r4.status, zOf(r4).length], ["pending", 1], "one create only; no automatic second create");
-  assert.match(r4.last_error, /no clear answer/);
-  const z4Dinner = (await sql.query("select dinner_id from bookings where id = $1", [z4]))[0].dinner_id;
-  const z4View = (await hostView(z4Dinner)).bookings[0];
-  assert.equal(z4View.payment, "refund_pending");
-  assert.match(z4View.attention, /The refund needs review: ziina gave no clear answer/);
-  assert.deepEqual([z4View.cancellation.refund.needsReview, z4View.needsAction], [true, true], "a flagged pending refund needs the host");
-  // Ziina keeps the refund under its own id: it is tracked by that id and flagged until it completes.
-  zMode = "otherId";
-  await cancel(sign(z5));
-  zMode = "ok";
-  let r5 = await refundRow(z5);
-  assert.ok(r5.provider_id.startsWith("zr_") && r5.provider_id !== r5.id);
-  assert.match(r5.last_error, /not the id we sent/);
-  zRefunds.get(r5.provider_id).status = "completed";
-  await fetch(`${BASE}/__scheduled`);
-  r5 = await refundRow(z5);
-  assert.deepEqual([r5.status, r5.last_error], ["completed", null]);
-  console.log("✓ Ziina refunds (stand-in): an unanswered refund Ziina has no record of is never created again and stays pending with a review note in Needs attention; a refund Ziina keeps under its own id is flagged, tracked by that id, and cleared when it completes; webhooks need a configured secret and a valid signature");
+  // The host cancels for a guest inside the 7 days, until dinner starts.
+  assert.equal((await cancel(sign(mLate))).status, 409, "the guest can't, 2 days before");
+  assert.deepEqual([(await hostPost(mLateDinner, mLate, "cancel", { who: null })).status, (await hostPost(mLateDinner, mLate, "cancel", { who: "guest" })).status,
+    (await hostPost(mLateDinner, mLate, "cancel", { origin: null })).status, (await hostPost(mDinner, mLate, "cancel")).status,
+    (await hostPost(mLateDinner, mHeld, "cancel")).status], [401, 403, 403, 404, 409]);
+  assert.equal((await state(mLate)).status, "confirmed");
+  const lateLeft = await seatsLeft(mLateDinner);
+  const hc = [...await Promise.all([...Array(4)].map(() => hostPost(mLateDinner, mLate, "cancel"))), await hostPost(mLateDinner, mLate, "cancel")];
+  assert.ok(hc.every((r) => r.status === 200 && r.row.booking === "cancelled" && r.row.payment === "refund_due" && r.row.cancellation.by === "host"));
+  assert.match(hc[0].row.attention, /^Cancelled by the host; 2 seats released\. A refund of AED 520 is due\./);
+  assert.deepEqual([(await state(mLate)).refunds, await seatsLeft(mLateDinner)], [1, lateLeft + 2]);
+  await waitFor(() => hostEmails(mLate).length > 0, "Lia's host email");
+  assert.equal(hostEmails(mLate).length, 1);
+  assert.match(hostEmails(mLate)[0].body.text, /^Booking AB-[0-9A-F]{8} for Lia was cancelled in the host dashboard\./);
+  const past = await hostPost(mPastDinner, mPast, "cancel");
+  assert.deepEqual([past.status, (await state(mPast)).status, (await state(mPast)).refunds], [409, "confirmed", 0], "not once dinner has started");
+  console.log("✓ host cancel: works 2 days before dinner when the guest's own link refuses; 5 clicks make one cancellation, one refund due, 2 seats back; recorded as cancelled by the host; host only; refused for holds and once dinner has started");
+  // A refund row the old automatic job left as failed is simply due.
+  await cancel(sign(m3));
+  await sql.query("update refunds set status = 'failed', attempts = 1, last_error = 'Ziina 400: TRANSACTION_NOT_FOUND' where booking_id = $1", [m3]);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
+  const old = (await hostView(mDinner)).bookings.find((x) => x.id === m3);
+  assert.deepEqual([old.payment, (await view(sign(m3))).body.cancellation.refund.status], ["refund_due", "due"]);
+  assert.ok(!/fail/i.test(old.attention), old.attention);
+  assert.equal((await hostPost(mDinner, m3, "refunded")).row.payment, "refunded");
+  assert.deepEqual(zRefundCalls, [], "the site never asked Ziina about a refund");
+  console.log("✓ an old automatic refund that failed reads as due and can be marked; Ziina got no refund request in the whole run");
   console.log("\nAll Ticket 08 checks passed.");
 } finally {
   stopWorker(); ziina.close();

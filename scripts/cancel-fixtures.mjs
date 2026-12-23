@@ -3,11 +3,11 @@
 //        to a file outside the repo, never to the console)
 //        npm run cancel:fixtures -- --remove
 // Two DRAFT dinners (not public, so public seat counts never change), bookings marked token_hash 'dev-ticket-08-N':
-//   27 Mar 2027: Rana (2 seats, confirmed, can cancel), Sami (1 seat, cancelled, simulated refund pending),
-//                Dana (3 seats, cancelled, simulated refund failed), Theo (2 seats, confirmed, stays),
+//   27 Mar 2027: Rana (2 seats, confirmed, can cancel), Sami (1 seat, cancelled, refund due),
+//                Dana (3 seats, cancelled, refund due), Theo (2 seats, confirmed, stays),
 //                Omar (2 seats, cancelled, refund completed, but also paid twice: the extra payment still needs a refund)
 //   1 Dec 2026, inside 7 days: Nadia (2 seats, confirmed, cancellation closed)
-// The cancelled ones are written directly in the state the cancel endpoint leaves them in (simulated refunds).
+// The cancelled ones are written directly in the state the cancel endpoint leaves them in.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
@@ -28,7 +28,7 @@ const dinner = async (startsAt) => (await sql.query(
    values ($1, 'Mishka', 'Mishka, Al Quds Street, Dubai', 24, 26000, 'Ticket 08 development dinner (draft, not public).', 'draft') returning id`, [startsAt]))[0].id;
 const march = await dinner("2027-03-27T19:30:00+04:00"), soon = await dinner("2026-12-01T19:30:00+04:00");
 const set = [
-  [march, "Rana Aziz", 2, null], [march, "Sami Haddad", 1, "pending"], [march, "Dana Farouk", 3, "failed"],
+  [march, "Rana Aziz", 2, null], [march, "Sami Haddad", 1, "pending"], [march, "Dana Farouk", 3, "pending"],
   [march, "Theo Marsh", 2, null], [soon, "Nadia Karim", 2, null], [march, "Omar Saleh", 2, "completed", true],
 ];
 const links = [];
@@ -52,9 +52,9 @@ for (const [i, [d, name, seats, refund, paidTwice]] of set.entries()) {
   if (refund) {
     await sql.query("update bookings set status = 'cancelled', cancelled_at = now() - interval '2 hours', cancelled_by = 'buyer' where id = $1", [b.id]);
     await sql.query(
-      `insert into refunds (booking_id, payment_id, amount_fils, seats_released, simulated, status, last_error, provider_id)
-       values ($1, $2, $3, $4, true, $5, $6, 'simulated-fixture')`,
-      [b.id, p.id, seats * 26000, seats, refund, refund === "failed" ? "Simulated refund failure (test)" : null]);
+      `insert into refunds (booking_id, payment_id, amount_fils, seats_released, simulated, status, completed_at)
+       values ($1, $2, $3, $4, false, $5, case when $5 = 'completed' then now() end)`,
+      [b.id, p.id, seats * 26000, seats, refund]);
   }
   links.push(`${name}: /manage#${b.id}.${createHmac("sha256", vars.MANAGE_LINK_SECRET).update(`manage:${b.id}`).digest("base64url")}`);
 }

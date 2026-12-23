@@ -4,8 +4,8 @@
 // One DRAFT dinner (never public) "DEV-TICKET-11 cash review", booked at AED 260 and now priced AED 300, with
 // bookings marked token_hash 'dev-ticket-11-N' (@fixtures.aabali.test) and these payments and refunds:
 //   live-flagged payments (test = false, fixture ziina ids 'dev-ticket-11-…'; no money exists): 2 seats confirmed,
-//   2 seats cancelled and refunded, 1 seat cancelled with the refund pending, 1 seat confirmed at AED 300 and paid twice;
-//   one test payment (1 seat) and one simulated refund, which the live totals leave out;
+//   2 seats cancelled and refunded, 1 seat cancelled with the refund due, 1 seat confirmed at AED 300 and paid twice;
+//   two test payments (1 seat each), one of them cancelled and refunded, which the live totals leave out;
 //   two expenses (Produce AED 450.50, Venue hire AED 1,200).
 // Expected live totals: captured AED 1,900 (5 payments); completed refunds AED 520; expenses AED 1,650.50; balance AED −270.50.
 import { readFileSync } from "node:fs";
@@ -25,15 +25,15 @@ const [d] = await sql.query(
   `insert into dinners (starts_at, venue, capacity, price_fils, arrival_details, status)
    values ('2027-03-20T19:30:00+04:00', 'DEV-TICKET-11 cash review (fixture, not real money)', 16, 30000, 'Fixture', 'draft') returning id`);
 const rows = [
-  // [name, seats, unit, status, test, refund, simulated, extra]
-  ["Huda Saeed", 2, 26000, "confirmed", false, null, false, false],
-  ["Karim Nasser", 2, 26000, "cancelled", false, "completed", false, false],
-  ["Lina Haddad", 1, 26000, "cancelled", false, "pending", false, false],
-  ["Rami Aziz", 1, 30000, "confirmed", false, null, false, true],
-  ["Test Payment", 1, 26000, "confirmed", true, null, false, false],
-  ["Sara Malik", 1, 26000, "cancelled", true, "completed", true, false],
+  // [name, seats, unit, status, test, refund, extra]
+  ["Huda Saeed", 2, 26000, "confirmed", false, null, false],
+  ["Karim Nasser", 2, 26000, "cancelled", false, "completed", false],
+  ["Lina Haddad", 1, 26000, "cancelled", false, "pending", false],
+  ["Rami Aziz", 1, 30000, "confirmed", false, null, true],
+  ["Test Payment", 1, 26000, "confirmed", true, null, false],
+  ["Sara Malik", 1, 26000, "cancelled", true, "completed", false],
 ];
-for (const [i, [name, seats, unit, status, test, refund, simulated, extra]] of rows.entries()) {
+for (const [i, [name, seats, unit, status, test, refund, extra]] of rows.entries()) {
   const [b] = await sql.query(
     `insert into bookings (dinner_id, seats, unit_price_fils, status, hold_expires_at, token_hash, booker_name, booker_email, booker_phone,
                            confirmed_at, cancelled_at, cancelled_by)
@@ -50,8 +50,8 @@ for (const [i, [name, seats, unit, status, test, refund, simulated, extra]] of r
     "insert into payments (booking_id, ziina_id, amount_fils, test, status, resolution, note) values ($1, $2, $3, $4, 'completed', 'refund_needed', 'Booking was already paid by another payment')",
     [b.id, `dev-ticket-11-${i}-extra`, seats * unit, test]);
   if (refund) await sql.query(
-    "insert into refunds (booking_id, payment_id, amount_fils, seats_released, status, simulated, completed_at) values ($1, $2, $3, $4, $5, $6, case when $5 = 'completed' then now() end)",
-    [b.id, p.id, seats * unit, seats, refund, simulated]);
+    "insert into refunds (booking_id, payment_id, amount_fils, seats_released, status, simulated, completed_at) values ($1, $2, $3, $4, $5, false, case when $5 = 'completed' then now() end)",
+    [b.id, p.id, seats * unit, seats, refund]);
 }
 for (const [description, amount] of [["Produce, Al Aweer market", 45050], ["Venue hire", 120000]])
   await sql.query("insert into expenses (dinner_id, description, amount_fils) values ($1, $2, $3)", [d.id, description, amount]);

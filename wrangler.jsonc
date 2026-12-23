@@ -32,16 +32,16 @@
     //   npm run preflight -- --env preview          and   npm run preview:audit -- --db <VAR>
     "preview": {
       "name": "aabali-preview",
-      "vars": { "PUBLIC_PREVIEW": "true", "ZIINA_TEST": "false", "ZIINA_REFUNDS": "false", "PHOTO_ALBUM": "true" },
+      "vars": { "PUBLIC_PREVIEW": "true", "ZIINA_TEST": "false", "PHOTO_ALBUM": "true" },
       "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1202", "simple": { "limit": 5, "period": 60 } }],
       "triggers": { "crons": [] },
       "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL"] }
     },
     // Paid launch (after Ticket 13 and owner approval). Payments stay off until ZIINA_TEST / the live switch is decided
-    // there (audit #4); refunds must go through Ziina (audit #2).
+    // there (audit #4). The host sends refunds in Ziina and marks them in the dashboard (owner decision, 22 Dec 2026).
     "production": {
       "name": "aabali",
-      "vars": { "ZIINA_REFUNDS": "true", "PHOTO_ALBUM": "false" },
+      "vars": { "PHOTO_ALBUM": "false" },
       "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1203", "simple": { "limit": 5, "period": 60 } }],
       "triggers": { "crons": ["*/30 * * * *"] },
       "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL",

@@ -61,11 +61,12 @@ const BASE = "http://127.0.0.1:8798";
 const worker = spawn("npx", ["wrangler", "dev", "--port", "8798", "--ip", "127.0.0.1", "--test-scheduled",
   "--var", "ZIINA_API_URL:http://127.0.0.1:8791", "--var", "ZIINA_API_KEY:verify-key",
   "--var", `ZIINA_WEBHOOK_SECRET:${SECRET}`, "--var", "ZIINA_TEST:true",
-  "--var", "SIMULATED_REFUND_OUTCOME:pending", "--var", "REMINDER_TEST_SCOPE:verify-03-none",
+  "--var", "REMINDER_TEST_SCOPE:verify-03-none", "--var", "REFUND_TEST_SCOPE:verify-03-none",
+  "--var", "HOST_NOTIFY_EMAIL:host@example.test",
   // Ticket 03: confirmation emails go to the stand-in; the scheduled confirmation retry is limited to this check's dinners.
   "--var", "RESEND_API_URL:http://127.0.0.1:8785", "--var", "RESEND_API_KEY:verify-key", "--var", `SITE_URL:${BASE}`,
   "--var", "MANAGE_LINK_SECRET:verify-03-link-secret-not-used-anywhere-else", "--var", "\"CONFIRMATION_RETRY_VENUE:VERIFY-03 test dinner\"", // quoted: the shell would split it
-  "--var", "ZIINA_REFUNDS:false"], { shell: true, stdio: "ignore" }); // Tickets 08-09: its scheduled runs leave other refunds and reminders alone
+  ], { shell: true, stdio: "ignore" });
 
 const booker = { name: "Sample Booker", email: "booker@example.test", phone: "+971 50 000 0000" };
 const guests = (n) => Array.from({ length: n }, (_, i) => ({ name: `Sample Guest ${i + 1}`, allergies: [], diet: "No restriction", notes: "" }));
@@ -154,7 +155,7 @@ try {
   const h3 = await hold(d1, 1);
   await pay(h3);
   setIntent(h3, "completed");
-  assert.equal((await fetch(`${BASE}/__scheduled?cron=*/30+*+*+*+*`)).status, 200);
+  assert.equal((await fetch(`${BASE}/cdn-cgi/handler/scheduled?cron=*/30+*+*+*+*`)).status, 200);
   assert.equal((await booking(h3)).status, "confirmed");
   console.log("✓ closed browser: with no return visit and no webhook, the scheduled check confirms the paid booking");
 
@@ -227,7 +228,7 @@ try {
     assert.deepEqual(confirmations(h)[0].body.to, [booker.email]);
   }
   for (const h of [h8, h9]) assert.equal(confirmations(h).length, 0, "no confirmation for an unconfirmed booking");
-  await Promise.all([webhook(h1), webhook(h3), outcome(h1), fetch(`${BASE}/__scheduled`)]);
+  await Promise.all([webhook(h1), webhook(h3), outcome(h1), fetch(`${BASE}/cdn-cgi/handler/scheduled`)]);
   assert.equal(confirmations(h1).length + confirmations(h3).length, 2, "repeat updates and a scheduled run send nothing more");
   // A lost reply: the scheduled retry sends the exact request again, and it is delivered once.
   const h10 = await hold(d1, 2);
@@ -237,10 +238,10 @@ try {
   assert.equal((await webhook(h10)).status, 200);
   const rec = async () => (await sql.query("select status, attempts, request_body is not null as stored from email_deliveries where booking_id = $1 and kind = 'confirmation'", [h10.id]))[0];
   assert.deepEqual(await rec(), { status: "sending", attempts: 1, stored: true });
-  await Promise.all([webhook(h10), outcome(h10), fetch(`${BASE}/__scheduled`)]);
+  await Promise.all([webhook(h10), outcome(h10), fetch(`${BASE}/cdn-cgi/handler/scheduled`)]);
   assert.equal(confirmations(h10).length, 1, "no retry within 2 minutes, and a settled payment doesn't send again");
   await sql.query("update email_deliveries set updated_at = now() - interval '3 minutes' where booking_id = $1", [h10.id]);
-  await Promise.all([fetch(`${BASE}/__scheduled`), fetch(`${BASE}/__scheduled`)]);
+  await Promise.all([fetch(`${BASE}/cdn-cgi/handler/scheduled`), fetch(`${BASE}/cdn-cgi/handler/scheduled`)]);
   const [c1, c2] = confirmations(h10);
   assert.equal(confirmations(h10).length, 2);
   assert.equal(c2.raw, c1.raw, "the retry repeats the exact request");
@@ -274,14 +275,14 @@ try {
   await settleWithoutEmail(h13, "30 seconds");
   const record = async (h) => (await sql.query("select status, attempts from email_deliveries where booking_id = $1 and kind = 'confirmation'", [h.id]))[0];
   assert.equal(await record(h12), undefined, "no delivery record to start with");
-  await Promise.all([fetch(`${BASE}/__scheduled`), fetch(`${BASE}/__scheduled`)]);
-  await fetch(`${BASE}/__scheduled`);
+  await Promise.all([fetch(`${BASE}/cdn-cgi/handler/scheduled`), fetch(`${BASE}/cdn-cgi/handler/scheduled`)]);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   assert.equal(confirmations(h12).length, 1, "the missing confirmation is sent once across three scheduled runs");
   assert.equal(deliveredKeys.filter((k) => k === `confirmation/${h12.id}`).length, 1);
   assert.deepEqual(await record(h12), { status: "sent", attempts: 1 });
   assert.equal(confirmations(h13).length, 0, "a booking confirmed 30 seconds ago is left to the request that settled it");
   await sql.query("update bookings set confirmed_at = now() - interval '3 minutes' where id = $1", [h13.id]);
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   assert.equal(confirmations(h13).length, 1);
   console.log("✓ a verified booking whose first confirmation never created a record is sent by the scheduled job exactly once (after 2 minutes; three overlapping and repeated runs)");
 

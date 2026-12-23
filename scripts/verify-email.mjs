@@ -50,7 +50,7 @@ const manage = async (token, init = {}) => {
   const r = await fetch(`${BASE}/api/manage`, { ...init, headers: token == null ? {} : { "x-manage-token": token } });
   return { status: r.status, body: await r.json().catch(() => null), cache: r.headers.get("cache-control") };
 };
-const trigger = (n = 1) => Promise.all([...Array(n)].map(() => fetch(`${BASE}/__scheduled`).then((r) => r.text())));
+const trigger = (n = 1) => Promise.all([...Array(n)].map(() => fetch(`${BASE}/cdn-cgi/handler/scheduled`).then((r) => r.text())));
 const delivery = async (id) => (await sql.query("select status, attempts, provider_id, last_error from email_deliveries where booking_id = $1", [id]))[0];
 const requestsFor = (id) => requests.filter((r) => r.key === `confirmation/${id}`);
 let dinnerId;

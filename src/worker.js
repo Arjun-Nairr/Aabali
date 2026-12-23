@@ -67,7 +67,7 @@ export default {
         if (!isHost(user, env)) return err(403, "This account is not authorised to manage dinners");
         if (req.method !== "GET" && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
         if (path.startsWith("/api/admin/guest-photos")) return await adminGuestPhotos(req, path, sql, env, url);
-        return await admin(req, path, sql, user);
+        return await admin(req, path, sql, user, env, ctx);
       }
 
       return err(404, "Not found");
@@ -89,15 +89,15 @@ export default {
     // own dinners' venue in CONFIRMATION_RETRY_VENUE (checks only), which limits the retry to those dinners.
     const venue = env.CONFIRMATION_RETRY_VENUE || null;
     if (venue || (!env.REMINDER_TEST_SCOPE && !env.REFUND_TEST_SCOPE)) await sendDueConfirmations(sql, env, null, venue);
-    await processRefunds(sql, env); // Ticket 08: look again at refunds the (simulated) provider left pending
     await sendDueHostCancellations(sql, env); // Ticket 08: retry host cancellation emails that failed or went unanswered
+    await sendDueRefundEmails(sql, env); // guest emails for refunds that were sent
     await sendDueReminders(sql, env); // Ticket 09: 24-hour reminders
     await sendDueFeedback(sql, env); // Ticket 10: post-dinner survey emails (with the photo album link)
     if (albumOn(env)) await cleanupGuestPhotos(sql).catch((e) => console.error("Photo cleanup", e.message)); // photo album: photos 30 days after upload
   },
 };
 
-async function admin(req, path, sql, user) {
+async function admin(req, path, sql, user, env, ctx) {
   if (path === "/api/admin/me" && req.method === "GET") return json({ id: user.id, email: user.email });
 
   if (path === "/api/admin/dinners" && req.method === "GET") {
@@ -127,6 +127,11 @@ async function admin(req, path, sql, user) {
   const ns = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings\/([0-9a-f-]{36})\/no-show$/);
   if (ns && req.method === "POST" && UUID.test(ns[1]) && UUID.test(ns[2])) return setNoShow(req, sql, ns[1], ns[2]);
 
+  // Late cancellations agreed with the guest, and refunds the host has sent in Ziina.
+  const ca = path.match(/^\/api\/admin\/dinners\/([0-9a-f-]{36})\/bookings\/([0-9a-f-]{36})\/(cancel|refunded)$/);
+  if (ca && req.method === "POST" && UUID.test(ca[1]) && UUID.test(ca[2]))
+    return ca[3] === "cancel" ? hostCancel(sql, env, ctx, ca[1], ca[2]) : markRefunded(sql, env, ctx, ca[1], ca[2], user);
+
   // Find a booking by the reference a guest quotes ("AB-3E9C303B", any case, with or without "AB-").
   if (path === "/api/admin/bookings" && req.method === "GET") {
     const hex = (new URL(req.url).searchParams.get("ref") ?? "").trim().toLowerCase().replace(/^ab-?/, "");
@@ -137,7 +142,7 @@ async function admin(req, path, sql, user) {
       `select b.id, b.dinner_id, b.status, b.booker_name, b.seats, b.hold_expires_at, b.hold_expires_at > now() as live,
               (select status from payments where booking_id = b.id order by created_at desc limit 1) as pay_status,
               (select count(*)::int from payments where booking_id = b.id and resolution = 'refund_needed') as refunds,
-              (select status from refunds where booking_id = b.id) as cancel_refund
+              (select ${REFUND_STATE} from refunds r where r.booking_id = b.id) as cancel_refund
        from bookings b where b.id::text like $1 order by b.created_at`, [`${hex}%`]);
     return json(rows.map((b) => ({ id: b.id, reference: bookingRef(b.id), dinnerId: b.dinner_id, bookerName: b.booker_name, seats: b.seats,
       status: b.status === "held" && !b.live ? "expired" : b.status, holdExpiresAt: new Date(b.hold_expires_at).toISOString(),
@@ -602,7 +607,7 @@ async function paymentStatus(sql, env, id, tokenHash) {
   const read = () => sql.query(
     `select b.*, b.hold_expires_at > now() as live, extract(epoch from b.hold_expires_at - now())::int as seconds_left,
             d.starts_at, d.venue, p.id as pay_id, p.ziina_id, p.status as pay_status, p.amount_fils, p.resolution,
-            r.status as refund_status, r.amount_fils as refund_fils
+            ${REFUND_STATE} as refund_status, r.amount_fils as refund_fils, p.test
      from bookings b join dinners d on d.id = b.dinner_id
      left join lateral (select * from payments where booking_id = b.id order by created_at desc limit 1) p on true
      left join refunds r on r.booking_id = b.id
@@ -625,7 +630,7 @@ async function paymentStatus(sql, env, id, tokenHash) {
     ...(["confirmed", "cancelled"].includes(outcome) ? { reference: bookingRef(b.id),
       cancelBy: new Date(new Date(b.starts_at).getTime() - CANCEL_DAYS * 864e5).toISOString() } : {}),
     ...(outcome === "cancelled" ? { cancelledAt: new Date(b.cancelled_at).toISOString(),
-      refund: b.refund_status ? { status: b.refund_status, amountFils: b.refund_fils } : null } : {}) });
+      refund: b.refund_status ? { status: b.refund_status, amountFils: b.refund_fils, test: b.test !== false } : null } : {}) });
 }
 
 async function ziinaWebhook(req, sql, env) {
@@ -640,11 +645,6 @@ async function ziinaWebhook(req, sql, env) {
   }
   let body = null;
   try { body = JSON.parse(raw); } catch { return err(400, "Invalid JSON"); }
-  if (body?.event === "refund.status.updated" && typeof body.data?.id === "string") {
-    const [r] = await sql.query("select booking_id from refunds where provider_id = $1 and not simulated", [body.data.id]);
-    if (r) await processRefunds(sql, env, r.booking_id);
-    return json({ received: true });
-  }
   const intentId = body?.event === "payment_intent.status.updated" ? body.data?.id : null;
   if (typeof intentId === "string") {
     const [p] = await sql.query("select * from payments where ziina_id = $1", [intentId]);
@@ -703,8 +703,11 @@ async function manageBooking(req, sql, env) {
 
 // ---------- Guest cancellation and refunds (Ticket 08) ----------
 // TEST POLICY, not the final one: the whole booking can be cancelled up to 7 days before dinner (inclusive) for a
-// refund of the original charge. Partial cancellations, late exceptions, transfers and the real refund amount are
-// open decisions. Refunds are simulated until Ticket 03 connects Ziina refunds (after Ticket 12).
+// refund of the original charge. Later than that, the host can cancel it for the guest until dinner starts (hostCancel).
+// Partial cancellations, transfers and the real refund amount are open decisions.
+// The site never sends money back: a cancellation leaves a refund due, the host sends it in Ziina and marks it
+// (markRefunded). Ziina's refund API refused test payments (22 Dec 2026); that code is in git history before this change.
+// The simulated, provider_id, attempts and last_error columns of refunds are from then: the Worker doesn't read them.
 const CANCEL_DAYS = 7;
 const CANCEL_OPEN = `now() <= d.starts_at - make_interval(days => ${CANCEL_DAYS})`;
 
@@ -716,7 +719,7 @@ async function manageView(sql, id) {
      where b.id = $1 and b.status in ('confirmed', 'cancelled')`.replace("select b.id,",
     `select ${CANCEL_OPEN} as can_cancel, d.starts_at - make_interval(days => ${CANCEL_DAYS}) as cancel_by, b.cancelled_at,
             coalesce(p.amount_fils, b.seats * b.unit_price_fils) as charged_fils,
-            r.status as refund_status, r.amount_fils as refund_fils, r.seats_released, r.simulated, b.id,`), [id]);
+            ${REFUND_STATE} as refund_status, r.amount_fils as refund_fils, r.seats_released, p.test, b.id,`), [id]);
   if (!b) return null;
   return {
     reference: bookingRef(b.id), status: b.status, seats: b.seats, totalFils: b.charged_fils,
@@ -724,131 +727,94 @@ async function manageView(sql, id) {
     ...(b.status === "confirmed" ? { address: b.address, arrivalDetails: b.arrival_details } : {}),
     booker: { name: b.booker_name, email: b.booker_email, phone: b.booker_phone }, guests: b.guests,
     cancellation: b.status === "confirmed"
-      ? { eligible: b.can_cancel, cancelBy: new Date(b.cancel_by).toISOString(), seats: b.seats, refundFils: b.charged_fils, testPolicy: true }
+      ? { eligible: b.can_cancel, cancelBy: new Date(b.cancel_by).toISOString(), seats: b.seats, refundFils: b.charged_fils, testPolicy: b.test !== false }
       : { cancelledAt: new Date(b.cancelled_at).toISOString(), seatsReleased: b.seats_released,
-          refund: { status: b.refund_status, amountFils: b.refund_fils, simulated: b.simulated } },
+          refund: { status: b.refund_status, amountFils: b.refund_fils, test: b.test !== false } },
   };
 }
 
-// POST /api/manage/cancel. One statement checks the 7-day rule against the server clock, cancels the booking (which
-// releases its seats at once) and creates the one refund. A repeated or concurrent submission finds the booking
-// already cancelled, so it changes nothing and gets the existing result back.
+// Cancels a confirmed booking for the guest ('buyer') or the host. One statement checks the deadline against the server
+// clock, cancels the booking (which releases its seats at once) and creates the one refund. A repeated or concurrent
+// submission finds it already cancelled and changes nothing. Returns whether this call did the cancelling.
+async function cancelOnce(sql, env, ctx, id, by, dinnerId = null) {
+  const [created] = await sql.query(
+    `with c as (
+       update bookings b set status = 'cancelled', cancelled_at = now(), cancelled_by = $2, updated_at = now()
+       from dinners d where b.id = $1 and d.id = b.dinner_id and b.status = 'confirmed' and ($3::uuid is null or d.id = $3)
+         and ${by === "host" ? "d.starts_at > now()" : CANCEL_OPEN}
+       returning b.id, b.seats, b.unit_price_fils, b.confirmed_payment_id)
+     insert into refunds (booking_id, payment_id, amount_fils, seats_released, simulated)
+     select c.id, c.confirmed_payment_id, coalesce(p.amount_fils, c.seats * c.unit_price_fils), c.seats, false
+     from c left join payments p on p.id = c.confirmed_payment_id returning id`, [id, by, dinnerId]);
+  // The host email never holds up or changes the answer: it is sent after the response, and the scheduled job
+  // retries it (sendDueHostCancellations), not a repeat submission.
+  if (created) ctx.waitUntil(notifyHostOfCancellation(sql, env, id).catch((e) => console.error("Host email", id, e.message)));
+  return !!created;
+}
+
+// POST /api/manage/cancel, from the guest's private link.
 async function cancelBooking(req, sql, env, url, ctx) {
   if (!sameOrigin(req, url)) return err(403, "Cross-site request refused");
   const id = await manageBookingId(env, req.headers.get("x-manage-token"));
   if (!id) return err(404, INVALID_LINK);
-  const [created] = await sql.query(
-    `with c as (
-       update bookings b set status = 'cancelled', cancelled_at = now(), cancelled_by = 'buyer', updated_at = now()
-       from dinners d where b.id = $1 and d.id = b.dinner_id and b.status = 'confirmed' and ${CANCEL_OPEN}
-       returning b.id, b.seats, b.unit_price_fils, b.confirmed_payment_id)
-     insert into refunds (booking_id, payment_id, amount_fils, seats_released, simulated)
-     select c.id, c.confirmed_payment_id, coalesce(p.amount_fils, c.seats * c.unit_price_fils), c.seats,
-            not ($2::boolean and p.ziina_id is not null)
-     from c left join payments p on p.id = c.confirmed_payment_id
-     returning id`, [id, env.ZIINA_REFUNDS === "true"]);
-  let view = await manageView(sql, id);
+  const justCancelled = await cancelOnce(sql, env, ctx, id, "buyer");
+  const view = await manageView(sql, id);
   if (!view) return err(404, INVALID_LINK);
   if (view.status === "confirmed")
     return json({ error: "Cancellation closed 7 days before dinner, so this booking can’t be cancelled here. Please contact A’abali.", ...view }, 409);
-  // New or repeated: settle a refund still pending (a no-op once settled).
-  await processRefunds(sql, env, id).catch((e) => console.error("Refund", id, e.message));
-  // The host email never holds up or changes the buyer's answer: it is sent after the response, and the scheduled job
-  // retries it (sendDueHostCancellations), not a repeat submission.
-  if (created) ctx.waitUntil(notifyHostOfCancellation(sql, env, id).catch((e) => console.error("Host email", id, e.message)));
-  view = await manageView(sql, id);
-  return view ? json({ ...view, justCancelled: !!created }) : err(404, INVALID_LINK);
+  return json({ ...view, justCancelled });
 }
 
-// Simulated refund provider. SIMULATED_REFUND_OUTCOME = completed (default) | failed | pending, where pending means
-// the provider hasn't confirmed yet; the scheduled job and any repeated submission look again. A refund leaves
-// 'pending' only once.
-// REFUND_TEST_SCOPE (checks only) limits the scheduled Ticket 08 work (refunds and host emails) to bookings with that
-// token_hash, so a check never touches other development data.
-// Ticket 03: refunds with simulated = false go to Ziina (zinaRefund below); the rest stay simulated.
-async function processRefunds(sql, env, bookingId = null) {
-  const scope = env.REFUND_TEST_SCOPE || null;
-  const real = await sql.query(
-    `select r.*, p.ziina_id, p.test from refunds r join payments p on p.id = r.payment_id
-     where r.status = 'pending' and not r.simulated and ($1::uuid is null or r.booking_id = $1)
-       and ($2::text is null or r.booking_id in (select id from bookings where token_hash = $2))
-     order by r.created_at limit 20`, [bookingId, scope]);
-  for (const r of real) await ziinaRefund(sql, env, r).catch((e) => console.error("Ziina refund", r.id, e.message));
-  const outcome = env.SIMULATED_REFUND_OUTCOME || "completed";
-  if (outcome === "pending") return;
-  await sql.query(
-    `update refunds set status = $2, updated_at = now(), provider_id = coalesce(provider_id, 'simulated-' || id),
-       completed_at = case when $2 = 'completed' then now() end,
-       last_error = case when $2 = 'failed' then 'Simulated refund failure (test)' end
-     where status = 'pending' and simulated and ($1::uuid is null or booking_id = $1)
-       and ($3::text is null or booking_id in (select id from bookings where token_hash = $3))`,
-    [bookingId, outcome === "failed" ? "failed" : "completed", env.REFUND_TEST_SCOPE || null]);
-}
-
-// One Ziina refund per refunds row, created once under the row's own id as Ziina's client-generated refund id.
-// Status is applied only from a refund Ziina returns for that payment and amount. A claim (attempts, updated_at)
-// keeps overlapping runs from creating it at the same time. A refusal fails it (shown to the host); an unclear answer
-// is never re-created automatically: later runs look it up by our id, and until it appears it stays pending with a
-// note in Needs attention (host review).
-const REFUND_STATES = new Set(["pending", "completed", "failed"]);
-const AMBIGUOUS_REFUND = "Ziina gave no clear answer when this refund was requested and has no record of it yet. Check Ziina before refunding by hand.";
-async function ziinaRefund(sql, env, r) {
-  // Ziina is expected to keep our client-generated id as the refund's id. If it answers with another id, the refund
-  // is still tracked by Ziina's id, and the note keeps it in front of the host until it completes.
-  const apply = (x) => sql.query(
-    `update refunds set status = $2, provider_id = $3, completed_at = case when $2 = 'completed' then now() end,
-       last_error = $4, updated_at = now() where id = $1 and status = 'pending'`,
-    [r.id, x.status, x.id, x.status === "failed" ? `Ziina: ${x.error?.message ?? "refund failed"}`
-      : x.id !== r.id && x.status !== "completed" ? `Ziina returned refund id ${x.id}, not the id we sent. Check it in Ziina.` : null]);
-  // Only a refund Ziina returns for this payment and amount counts.
-  const valid = (x) => x && typeof x.id === "string" && REFUND_STATES.has(x.status) && x.payment_intent_id === r.ziina_id
-    && x.amount === r.amount_fils;
-  const read = async (id) => {
-    const res = await ziina(env, `/refund/${encodeURIComponent(id)}`);
-    const x = await res.json().catch(() => null);
-    return { found: res.ok && valid(x) ? x : null, missing: res.status === 400 && x?.code === "REFUND_NOT_FOUND" };
-  };
-  // Created already: reading it back is safe at any time (webhook, cancel page, scheduled job).
-  if (r.provider_id) { const k = await read(r.provider_id); return k.found && apply(k.found); }
-  // Creating needs the claim, so overlapping runs never create it at the same time.
-  const [claim] = await sql.query(
-    `update refunds set attempts = attempts + 1, updated_at = now() where id = $1 and status = 'pending' and provider_id is null
-       and (attempts = 0 or updated_at < now() - interval '1 minute') returning attempts`, [r.id]);
-  if (!claim) return;
-  if (claim.attempts > 1) {
-    // An earlier create got no clear answer. Look it up by our id; never create it again automatically, since a
-    // second create could refund twice. Until Ziina shows it, it stays pending with a note for the host to review.
-    const k = await read(r.id);
-    if (k.found) return apply(k.found);
-    return sql.query("update refunds set last_error = $2, updated_at = now() where id = $1 and status = 'pending'",
-      [r.id, AMBIGUOUS_REFUND]);
+// Host: cancel a booking for a guest, without the 7-day limit, until dinner starts. After that the seats can't be resold
+// and the evening's records (no-show, feedback) apply, so it is refused. A repeat changes nothing.
+async function hostCancel(sql, env, ctx, dinnerId, id) {
+  if (!(await cancelOnce(sql, env, ctx, id, "host", dinnerId))) {
+    const [b] = await sql.query(
+      "select b.status, d.starts_at <= now() as started from bookings b join dinners d on d.id = b.dinner_id where b.id = $1 and d.id = $2", [id, dinnerId]);
+    if (!b) return err(404, "Booking not found");
+    if (b.status === "confirmed" && b.started) return err(409, "This dinner has already started, so the booking can’t be cancelled.");
+    if (b.status !== "cancelled") return err(409, "Only a confirmed booking can be cancelled.");
   }
-  const res = await ziina(env, "/refund", {
-    id: r.id, payment_intent_id: r.ziina_id, amount: r.amount_fils, currency_code: "AED", test: r.test,
-  }).catch((e) => (console.error(e), null));
-  const x = res ? await res.json().catch(() => null) : null;
-  if (res?.ok && valid(x)) return apply(x);
-  // Ziina refused the create: nothing exists, so it fails and the host follows up. Anything else is ambiguous.
-  const refused = res && res.status >= 400 && res.status < 500 && res.status !== 409 && res.status !== 429;
-  await sql.query("update refunds set status = case when $3 then 'failed' else status end, last_error = $2, updated_at = now() where id = $1 and status = 'pending'",
-    [r.id, refused ? `Ziina ${res.status}: ${x?.code ?? x?.message ?? "refused"}`.slice(0, 300) : AMBIGUOUS_REFUND, refused]);
+  return dinnerBookings(sql, dinnerId);
 }
+
+// Host: "I have sent this refund in Ziina." Records when (completed_at) and by whom (marked_by), then emails the guest.
+// A repeat finds it completed: no change, no second email.
+async function markRefunded(sql, env, ctx, dinnerId, id, user) {
+  const [marked] = await sql.query(
+    `update refunds r set status = 'completed', completed_at = now(), marked_by = $3, updated_at = now()
+     from bookings b where b.id = r.booking_id and b.id = $1 and b.dinner_id = $2 and b.status = 'cancelled' and r.status <> 'completed'
+     returning r.id`, [id, dinnerId, user.email || user.id]);
+  if (marked) ctx.waitUntil(sendRefundEmail(sql, env, id).catch((e) => console.error("Refund email", id, e.message)));
+  else {
+    const [r] = await sql.query("select 1 from refunds r join bookings b on b.id = r.booking_id where b.id = $1 and b.dinner_id = $2", [id, dinnerId]);
+    if (!r) return err(404, "No refund was found for this booking");
+  }
+  return dinnerBookings(sql, dinnerId);
+}
+
+// A refund row (alias r) is due until the host marks it as refunded; null when there is no row. ('failed' is an old
+// automatic refund Ziina refused: still the host's to send.)
+const REFUND_STATE = "case when r.status <> 'completed' then 'due' else r.status end";
 
 // Host email for a cancellation, when a sender and HOST_NOTIFY_EMAIL are configured. One per booking (deliver()).
 async function notifyHostOfCancellation(sql, env, id) {
   if (!env.RESEND_API_KEY || !env.HOST_NOTIFY_EMAIL) return "not configured";
   const [b] = await sql.query(
-    `select b.id, b.booker_name, b.cancelled_at, d.starts_at, r.seats_released, r.amount_fils, r.status as refund_status, r.simulated
-     from bookings b join dinners d on d.id = b.dinner_id join refunds r on r.booking_id = b.id where b.id = $1 and b.status = 'cancelled'`, [id]);
+    `select b.id, b.booker_name, b.cancelled_by, d.starts_at, r.seats_released, r.amount_fils, p.test, ${REFUND_STATE} as refund
+     from bookings b join dinners d on d.id = b.dinner_id join refunds r on r.booking_id = b.id left join payments p on p.id = r.payment_id where b.id = $1 and b.status = 'cancelled'`, [id]);
   if (!b) return "ineligible";
   const ref = bookingRef(b.id), seats = `${b.seats_released} ${b.seats_released === 1 ? "seat" : "seats"}`;
   const dinner = `${dubaiTime(b.starts_at, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}, ${dubaiTime(b.starts_at, { hour: "numeric", minute: "2-digit", hour12: true })}`;
-  const lines = [`${b.booker_name || "A guest"} cancelled booking ${ref} through Manage Booking.`, "",
+  const amount = `${aedText(b.amount_fils)}${b.test ? " (test payment, no money moves)" : ""}`;
+  const due = b.refund === "due"; // not if she marked it before a retry of this email
+  const lines = [b.cancelled_by === "host" ? `Booking ${ref} for ${b.booker_name || "a guest"} was cancelled in the host dashboard.`
+      : `${b.booker_name || "A guest"} cancelled booking ${ref} through Manage Booking.`, "",
     `Dinner: ${dinner} (Dubai time)`, `Seats released to sale: ${seats}`,
-    `Refund: ${aedText(b.amount_fils)}, ${b.simulated ? "simulated" : "Ziina test mode"} (test policy). Its status is shown in the host dashboard.`, "",
+    due ? `Refund due: ${amount}. ${b.test ? "Press" : "Send it in Ziina, then press"} Mark as refunded in the host dashboard.` : `Refund: ${amount}, already sent.`, "",
     "A’abali host dashboard"];
   return deliver(sql, env, b.id, "host_cancellation", JSON.stringify({
-    from: EMAIL_FROM(env), to: [env.HOST_NOTIFY_EMAIL], subject: `Cancellation · ${ref} · ${seats} released`,
+    from: EMAIL_FROM(env), to: [env.HOST_NOTIFY_EMAIL], subject: `Cancellation · ${ref} · ${due ? `${aedText(b.amount_fils)} refund due` : `${seats} released`}`,
     text: lines.join("\n"), html: `<div style="font:16px/1.5 Arial,sans-serif">${lines.map((l) => l ? `<p style="margin:0 0 6px">${escHtml(l)}</p>` : "").join("")}</div>`,
   }));
 }
@@ -884,6 +850,39 @@ async function sendDueHostCancellations(sql, env) {
        and ${RETRY_DUE}
      order by b.cancelled_at limit 20`, [scope]);
   for (const { id } of due) await notifyHostOfCancellation(sql, env, id).catch((e) => console.error("Host email", id, e.message));
+}
+
+// Tells the guest their refund was sent, once the host marks it. One per booking (deliver()); the scheduled job retries it.
+async function sendRefundEmail(sql, env, id) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) return "not configured";
+  const [b] = await sql.query(
+    `${BOOKING_VIEW.replace("select b.id,", "select r.amount_fils as refund_fils, p.test, b.id,")} join refunds r on r.booking_id = b.id left join payments p on p.id = r.payment_id
+     where b.id = $1 and b.status = 'cancelled' and r.status = 'completed' and b.booker_email is not null`, [id]);
+  if (!b) return "ineligible";
+  const message = refundEmail(b, `${env.SITE_URL.replace(/\/$/, "")}/manage#${await manageToken(env, b.id)}`);
+  return deliver(sql, env, b.id, "refund_sent", JSON.stringify({ from: EMAIL_FROM(env), to: [b.booker_email], ...message }));
+}
+export function refundEmail(b, link) {
+  const ref = bookingRef(b.id), first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
+  const rows = [["Booking reference", ref], ["Dinner", `${dubaiLong(b.starts_at)} (Dubai time)`], ["Refund", aedText(b.refund_fils)]];
+  const sent = b.test ? "Your refund has been marked as sent. This is a test booking, so no money moves."
+    : "Your refund has been sent. Your bank may take 5–7 business days to show it.", note = "This is for your cancelled booking.";
+  const text = [`Hi ${first},`, "", sent, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", note, "",
+    `View your booking: ${link}`, "This link is private to your booking. Please don’t forward it.", "", "A’abali Supper Club · Dubai"].join("\n");
+  return { subject: `${b.test ? "Test booking: your" : "Your"} A’abali refund has been sent · ${ref}`, text,
+    html: emailHtml({ heading: b.test ? "Your test refund" : "Your refund has been sent", intro: `Hi ${first}, y${sent.slice(1)}`, rows, note, link, ref, button: "View your booking" }) };
+}
+async function sendDueRefundEmails(sql, env) {
+  if (!env.RESEND_API_KEY || !env.SITE_URL) return;
+  const scope = env.REFUND_TEST_SCOPE || env.REMINDER_TEST_SCOPE || null;
+  await closeStaleDeliveries(sql, "refund_sent", scope);
+  const due = await sql.query(
+    `select b.id from bookings b join refunds r on r.booking_id = b.id
+     left join email_deliveries e on e.booking_id = b.id and e.kind = 'refund_sent'
+     where b.status = 'cancelled' and r.status = 'completed' and r.completed_at > now() - interval '3 days'
+       and b.booker_email is not null and ($1::text is null or b.token_hash = $1) and ${RETRY_DUE}
+     order by r.completed_at limit 20`, [scope]);
+  for (const { id } of due) await sendRefundEmail(sql, env, id).catch((e) => console.error("Refund email", id, e.message));
 }
 
 // ---------- 24-hour reminder (Ticket 09) ----------
@@ -957,7 +956,7 @@ export function confirmationEmail(b, link) {
   const rows = [["Booking reference", ref], ["Dinner", `${when} (Dubai time)`], ["Venue", b.venue],
     ...(withArrival ? [["Address", b.address]] : []), ["Seats", seats],
     ["Guests", b.guests.map((g) => g.name).join(", ")], ["Paid", aedText(b.seats * b.unit_price_fils)],
-    ["Cancel for a refund", cancelBy > Date.now() ? `By ${dubaiLong(cancelBy)} (Dubai time), from Manage your booking`
+    ["Cancel for a refund", cancelBy > Date.now() ? `By ${dubaiLong(cancelBy)} (Dubai time), from Manage your booking. A’abali sends the refund and emails you when it’s done`
       : `Closed: cancellation ends ${CANCEL_DAYS} days before dinner`]];
   // The exact address and parking are on the private Manage Booking page from confirmation (Ticket 12 correction);
   // the 24-hour reminder repeats them. Bookings made inside 24 hours get them here too.
@@ -1218,10 +1217,11 @@ async function setNoShow(req, sql, dinnerId, bookingId) {
 // reference lookup, so both say the same thing. Needs b.status, b.cancel_refund, b.refunds and b.pay_status (latest payment).
 const PAY = { requires_payment_instrument: "awaiting", requires_user_action: "awaiting", creating: "awaiting",
   pending: "processing", completed: "paid", failed: "failed", canceled: "cancelled" };
-// Ticket 08: a cancellation needs the host until its refund completes.
-const CANCEL_REFUND = { pending: "refund_pending", completed: "refunded", failed: "refund_failed" };
+// A cancellation needs the host until she marks its refund. cancel_refund is REFUND_STATE.
+const CANCEL_REFUND = { due: "refund_due", completed: "refunded" };
 // paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
-const paymentOf = (b) => b.status === "cancelled" && b.cancel_refund ? CANCEL_REFUND[b.cancel_refund]
+// A cancelled booking reads refunded only once nothing is owed.
+const paymentOf = (b) => b.status === "cancelled" && b.cancel_refund && !(b.cancel_refund === "completed" && b.refunds) ? CANCEL_REFUND[b.cancel_refund]
   : b.refunds ? (b.status === "confirmed" ? "paid_extra_refund" : "refund_needed") : PAY[b.pay_status] ?? "none";
 
 // Bookings that matter to the host for one dinner: confirmed, live holds, and any booking holding a payment resolved
@@ -1239,23 +1239,24 @@ async function dinnerBookings(sql, id) {
        from dinners d where d.id = $1`, [id]),
     tx.query(
       `select b.id, b.seats, b.status, b.hold_expires_at > now() as live, b.hold_expires_at, b.created_at,
-              b.booker_name, b.booker_email, b.booker_phone, p.status as pay_status, p.test, r.refunds, r.refund_note,
-              b.cancelled_at, b.cancelled_by, c.status as cancel_refund, c.amount_fils as cancel_refund_fils,
-              c.seats_released, c.simulated, c.last_error as cancel_refund_error,
+              b.booker_name, b.booker_email, b.booker_phone, p.status as pay_status, p.test, x.refunds, x.refunds_fils, x.refund_note,
+              b.cancelled_at, b.cancelled_by, ${REFUND_STATE} as cancel_refund, r.amount_fils as cancel_refund_fils,
+              r.seats_released, r.completed_at as refunded_at,
               b.no_show_at, (select starts_at <= now() from dinners where id = b.dinner_id) as started,
               f.rating, f.stood_out, f.improve, f.quote_ok, f.created_at as feedback_at,
               (select status from email_deliveries where booking_id = b.id and kind = 'feedback') as feedback_email,
+              (select status from email_deliveries where booking_id = b.id and kind = 'refund_sent') as refund_email,
               coalesce((select json_agg(json_build_object('seat', g.seat_no, 'name', g.name, 'allergies', g.allergies,
                                                           'diet', g.diet, 'notes', g.notes) order by g.seat_no)
                         from booking_guests g where g.booking_id = b.id), '[]') as guests
        from bookings b
        left join lateral (select status, test from payments where booking_id = b.id order by created_at desc limit 1) p on true
-       left join lateral (select count(*)::int as refunds, (array_agg(nullif(btrim(note), '') order by created_at desc))[1] as refund_note
-                          from payments where booking_id = b.id and resolution = 'refund_needed') r on true
-       left join refunds c on c.booking_id = b.id
+       left join lateral (select count(*)::int as refunds, coalesce(sum(amount_fils), 0)::int as refunds_fils, (array_agg(nullif(btrim(note), '') order by created_at desc))[1] as refund_note
+                          from payments where booking_id = b.id and resolution = 'refund_needed') x on true
+       left join refunds r on r.booking_id = b.id
        left join feedback f on f.booking_id = b.id
        where b.dinner_id = $1
-         and (b.status in ('confirmed', 'cancelled') or (b.status = 'held' and b.hold_expires_at > now()) or r.refunds > 0)
+         and (b.status in ('confirmed', 'cancelled') or (b.status = 'held' and b.hold_expires_at > now()) or x.refunds > 0)
        order by b.created_at`, [id]),
   ], { isolationLevel: "RepeatableRead", readOnly: true });
   if (!d) return err(404, "Dinner not found");
@@ -1263,13 +1264,11 @@ async function dinnerBookings(sql, id) {
   // A cancelled booking can owe two refunds: its cancellation refund and an extra (duplicate) payment. Each stays in
   // Needs attention until it is settled, independently of the other.
   const extra = (b) => `${b.refunds === 1 ? "An extra payment was" : `${b.refunds} extra payments were`} received and ${b.refunds === 1 ? "needs" : "need"} a refund.`;
+  const by = (b) => `Cancelled by the ${b.cancelled_by === "host" ? "host" : "guest"}`;
   const cancelledAttention = (b) => [
-    b.cancel_refund === "completed" ? (b.refunds ? "Cancelled by the guest; the cancellation refund is complete." : null)
-      : !b.cancel_refund ? `Cancelled by the guest; ${b.seats} ${b.seats === 1 ? "seat" : "seats"} released. No refund record was found for this cancellation, so check in Ziina whether a refund is owed.`
-      : `Cancelled by the guest; ${b.seats_released} ${b.seats_released === 1 ? "seat" : "seats"} released. ${b.cancel_refund === "failed"
-        ? b.simulated ? "The simulated refund failed and needs following up."
-          : `The refund failed${b.cancel_refund_error ? ` (${lc(b.cancel_refund_error)})` : ""} and needs following up.`
-        : b.cancel_refund_error ? `The refund needs review: ${lc(b.cancel_refund_error)}` : `The ${b.simulated ? "simulated " : ""}refund is pending.`}`,
+    b.cancel_refund === "completed" ? (b.refunds ? `${by(b)}; the cancellation refund is complete.` : null)
+      : !b.cancel_refund ? `${by(b)}; ${b.seats} ${b.seats === 1 ? "seat" : "seats"} released. No refund record was found for this cancellation, so check in Ziina whether a refund is owed.`
+      : `${by(b)}; ${b.seats_released} ${b.seats_released === 1 ? "seat" : "seats"} released. A refund of ${aedText(b.cancel_refund_fils)} is due. ${b.test ? "It’s a test booking, so there’s nothing to send in Ziina. Just mark it as refunded." : "Send it in Ziina, then mark it as refunded."}`,
     b.refunds ? extra(b) : null,
   ].filter(Boolean).join(" ") || null;
   const attention = (b) =>
@@ -1278,10 +1277,6 @@ async function dinnerBookings(sql, id) {
     : b.status === "confirmed"
       ? `Booking confirmed. ${extra(b)}`
       : `Paid, but not confirmed${b.refund_note ? ` (${lc(b.refund_note)})` : ""}. ${b.refunds === 1 ? "A refund is" : `${b.refunds} refunds are`} needed.`;
-  // A pending refund the refund job flagged (Ziina's answer was unclear, or it kept another id) needs the host;
-  // an ordinary pending refund only needs waiting for. An extra payment to refund always needs the host.
-  const needsReview = (b) => b.cancel_refund === "pending" && !!b.cancel_refund_error;
-  const needsAction = (b) => !!attention(b) && !(b.cancel_refund === "pending" && !needsReview(b) && !b.refunds);
   return json({
     capacity: d.capacity, confirmedSeats: d.confirmed, heldSeats: d.held, remindersOnHold: d.reminders_on_hold,
     bookings: rows.map((b) => ({
@@ -1290,17 +1285,18 @@ async function dinnerBookings(sql, id) {
       booking: b.status === "held" && !b.live ? "expired" : b.status, // held | confirmed | released | expired
       // paid_extra_refund: the booking is paid and confirmed; another payment for it must be refunded.
       payment: paymentOf(b),
-      refundsNeeded: b.refunds,
+      refundsNeeded: b.refunds, refundsNeededFils: b.refunds_fils,
       cancellation: b.status !== "cancelled" ? null : {
         by: b.cancelled_by, at: new Date(b.cancelled_at).toISOString(), seatsReleased: b.seats_released ?? b.seats,
-        refund: b.cancel_refund ? { status: b.cancel_refund, amountFils: b.cancel_refund_fils, simulated: b.simulated, needsReview: needsReview(b) } : null,
+        refund: b.cancel_refund ? { status: b.cancel_refund, amountFils: b.cancel_refund_fils,
+          completedAt: b.refunded_at && new Date(b.refunded_at).toISOString(), email: b.refund_email } : null, // email: null | sending | sent | failed
       },
       test: !!b.test,
-      attention: attention(b),
-      needsAction: needsAction(b), // attention the host acts on now; false while an unflagged refund is simply pending
+      attention: attention(b), // what the host must act on, or null
       booker: { name: b.booker_name, email: b.booker_email, phone: b.booker_phone },
       guests: b.guests,
       // Ticket 10
+      canCancel: b.status === "confirmed" && !b.started, // by the host, for the guest
       noShow: !!b.no_show_at, canMarkNoShow: b.status === "confirmed" && b.started,
       feedbackEmail: b.feedback_email, // null | sending | sent | failed
       feedback: b.rating == null ? null : { rating: b.rating, stoodOut: b.stood_out, improve: b.improve, quoteOk: b.quote_ok,
@@ -1329,10 +1325,10 @@ export function validateMenu(b) {
 
 // ---------- Dinner cash: expenses and balance (Ticket 11) ----------
 // A dinner summary from Neon records, not a Ziina payout (Ziina fees and settlement timing are not recorded here).
-// Captured sales: completed payments. Completed refunds: refunds Ziina (or the simulation) completed. Balance: captured
-// sales less completed refunds less expenses. Pending and failed refunds, and extra payments still owed back
-// (resolution refund_needed), are shown but not deducted. Live totals leave out test payments and every refund that is
-// simulated or belongs to a test payment; that activity is reported separately as test activity.
+// Captured sales: completed payments. Completed refunds: marked as refunded by the host. Balance: captured sales less
+// completed refunds less expenses. Refunds due, and late or extra payments still owed back
+// (resolution refund_needed), are shown but not deducted. Live totals leave out test payments and their refunds;
+// that activity is reported separately as test activity.
 const EXPENSE_MAX_FILS = 100000000; // AED 1,000,000 per line
 
 export function validateExpense(b) {
@@ -1391,7 +1387,7 @@ async function cashSummary(sql, id, status = 200) {
               count(*) filter (where not p.test and p.resolution = 'refund_needed')::int as owed_n
        from payments p join bookings b on b.id = p.booking_id where b.dinner_id = $1 and p.status = 'completed'`, [id]),
     tx.query(
-      `select r.status, (not r.simulated and p.test is false) as live, count(*)::int as n, sum(r.amount_fils)::int as fils
+      `select ${REFUND_STATE} as status, p.test is false as live, count(*)::int as n, sum(r.amount_fils)::int as fils
        from refunds r join bookings b on b.id = r.booking_id left join payments p on p.id = r.payment_id
        where b.dinner_id = $1 group by 1, 2`, [id]),
     tx.query(
@@ -1412,12 +1408,12 @@ async function cashSummary(sql, id, status = 200) {
     bookedPrices: prices.map((p) => ({ unitPriceFils: p.unit_price_fils, seats: p.seats })),
     live: {
       capturedFils: pay.live_fils, payments: pay.live_n,
-      refunds: { completed, pending: refund(true, "pending"), failed: refund(true, "failed") },
+      refunds: { completed, due: refund(true, "due") },
       owedBack: { fils: pay.owed_fils, count: pay.owed_n },
       expensesFils, balanceFils: pay.live_fils - completed.fils - expensesFils,
     },
     test: { capturedFils: pay.test_fils, payments: pay.test_n,
-      refunds: { completed: refund(false, "completed"), pending: refund(false, "pending"), failed: refund(false, "failed") } },
+      refunds: { completed: refund(false, "completed"), due: refund(false, "due") } },
     expenses: expenses.map((e) => ({ id: e.id, description: e.description, amountFils: e.amount_fils, updatedAt: new Date(e.updated_at).toISOString() })),
   }, status);
 }

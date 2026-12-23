@@ -55,9 +55,8 @@ async function check() {
   render(b);
 }
 const REFUND_TEXT = {
-  completed: (a) => `Your refund of ${a} is complete.`,
-  pending: (a) => `Your refund of ${a} is being processed.`,
-  failed: (a) => `Your refund of ${a} hasn’t gone through yet. The host has been told and will follow up.`,
+  completed: (a) => `Your refund of ${a} has been sent. Your bank may take 5–7 business days to show it.`,
+  due: (a) => `A’abali will send your refund of ${a} and email you when it’s done.`,
 };
 
 function render(b) {
@@ -105,7 +104,7 @@ function render(b) {
     }, 1000);
     document.querySelector("#retry").onclick = pay;
   } else if (b.outcome === "cancelled") {
-    const refund = b.refund && REFUND_TEXT[b.refund.status]?.(aed(b.refund.amountFils));
+    const refund = b.refund && (b.refund.test ? "This was a test booking, so no money moves." : REFUND_TEXT[b.refund.status]?.(aed(b.refund.amountFils)));
     show("This booking was cancelled", `<p class="pb-status is-off">Cancelled on ${dubai.date(b.cancelledAt)}</p>
       <p class="lede">Your booking for ${what} was cancelled. The seats went back on sale.${refund ? ` ${refund}` : ""}</p>
       ${card([["Reference", esc(b.reference)]], { past: true })}

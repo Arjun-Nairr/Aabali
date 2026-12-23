@@ -22,6 +22,7 @@ const auth = createServer((req, res) => {
   res.end(JSON.stringify(who ? { user: { id: `verify-${who}`, email: `${who}@example.test` }, session: {} } : null));
 }).listen(8779, "127.0.0.1");
 const worker = spawn("npx", ["wrangler", "dev", "--port", "8778", "--ip", "127.0.0.1",
+  "--var", "RESEND_API_KEY:none", "--var", "RESEND_API_URL:http://127.0.0.1:9", // no email leaves this machine
   "--var", "NEON_AUTH_URL:http://127.0.0.1:8779", "--var", "HOST_USER_IDS:verify-host"], { shell: true, stdio: "ignore" });
 
 const call = async (path, { method = "GET", body, who = "host", origin = BASE } = {}) => {
@@ -41,7 +42,7 @@ async function dinner(price) {
 }
 // One booking with its payments and (optionally) a cancellation refund.
 async function booking(dinnerId, seats, unit, { status = "confirmed", test = false, payStatus = "completed", extra = false,
-  refund = null, simulated = false } = {}) {
+  refund = null } = {}) {
   const [b] = await sql.query(
     `insert into bookings (dinner_id, seats, unit_price_fils, status, hold_expires_at, token_hash, booker_name, booker_email, confirmed_at, cancelled_at, cancelled_by)
      values ($1, $2, $3, $4, now() + interval '15 minutes', $5, 'Verify Cash', 'cash@example.test',
@@ -57,7 +58,7 @@ async function booking(dinnerId, seats, unit, { status = "confirmed", test = fal
      values ($1::uuid, 'pi_verify11_extra_' || $1::text, $2, $3, 'completed', 'refund_needed', 'Booking was already paid by another payment')`, [b.id, seats * unit, test]);
   if (refund) await sql.query(
     `insert into refunds (booking_id, payment_id, amount_fils, seats_released, status, simulated, completed_at)
-     values ($1, $2, $3, $4, $5, $6, case when $5 = 'completed' then now() end)`, [b.id, p.id, seats * unit, seats, refund, simulated]);
+     values ($1, $2, $3, $4, $5, false, case when $5 = 'completed' then now() end)`, [b.id, p.id, seats * unit, seats, refund]);
   return b.id;
 }
 
@@ -73,9 +74,9 @@ try {
   await booking(A, 2, 26000);                                             // live, captured 520
   await booking(A, 1, 26000, { test: true });                             // test payment: excluded (260)
   await booking(A, 2, 26000, { status: "cancelled", refund: "completed" }); // live 520 captured, 520 refunded
-  await booking(A, 1, 26000, { status: "cancelled", refund: "pending" });   // live 260, refund pending: not deducted
-  await booking(A, 1, 26000, { status: "cancelled", refund: "failed" });    // live 260, refund failed: not deducted
-  await booking(A, 1, 26000, { status: "cancelled", refund: "completed", simulated: true }); // live 260; simulated refund excluded
+  await booking(A, 1, 26000, { status: "cancelled", refund: "pending" });   // live 260, refund due: not deducted
+  await booking(A, 1, 26000, { status: "cancelled", refund: "failed" });    // live 260, an old automatic refund that failed: due, not deducted
+  await booking(A, 1, 26000, { status: "cancelled", refund: "pending" });   // live 260, another refund due
   await sql.query("update dinners set price_fils = 30000 where id = $1", [A]);
   await booking(A, 1, 30000, { extra: true });                            // live 300, plus an extra 300 owed back
   await booking(A, 2, 30000, { status: "held", payStatus: "requires_payment_instrument" }); // not captured
@@ -96,11 +97,11 @@ try {
   assert.equal(a.priceFils, 30000);
   assert.deepEqual(a.bookedPrices, [{ unitPriceFils: 26000, seats: 8 }, { unitPriceFils: 30000, seats: 1 }], "booked unit prices, separate from today's price");
   assert.deepEqual([a.live.capturedFils, a.live.payments], [52000 + 52000 + 26000 + 26000 + 26000 + 30000 + 30000, 7]);
-  assert.deepEqual(a.live.refunds, { completed: { fils: 52000, count: 1 }, pending: { fils: 26000, count: 1 }, failed: { fils: 26000, count: 1 } });
+  assert.deepEqual(a.live.refunds, { completed: { fils: 52000, count: 1 }, due: { fils: 78000, count: 3 } });
   assert.deepEqual(a.live.owedBack, { fils: 30000, count: 1 });
   assert.equal(a.live.balanceFils, 242000 - 52000, "balance = captured − completed refunds (no expenses yet)");
-  assert.deepEqual([a.test.capturedFils, a.test.payments, a.test.refunds.completed], [26000, 1, { fils: 26000, count: 1 }]);
-  console.log("✓ totals: captured AED 2,420 from 7 live payments (test payment and unpaid hold left out); completed refunds AED 520 only (pending, failed and simulated not deducted; the extra AED 300 owed back shown); booked price AED 260 shown apart from today's AED 300");
+  assert.deepEqual([a.test.capturedFils, a.test.payments, a.test.refunds.completed], [26000, 1, { fils: 0, count: 0 }]);
+  console.log("✓ totals: captured AED 2,420 from 7 live payments (test payment and unpaid hold left out); completed refunds AED 520 only (refunds due not deducted; the extra AED 300 owed back shown); booked price AED 260 shown apart from today's AED 300");
 
   // 3. Expenses: validation, add, correct, remove; persisted in Neon.
   for (const [d, amt, why] of [["", "10", "empty description"], ["x".repeat(121), "10", "too long"], ["Produce", "abc", "not a number"],
@@ -139,10 +140,10 @@ try {
   // 5. Live totals exclude test activity: turning A's live payments into test ones leaves only expenses.
   await sql.query("update payments set test = true where booking_id in (select id from bookings where dinner_id = $1)", [A]);
   a = (await cashOf(A)).body;
-  assert.deepEqual([a.live.capturedFils, a.live.refunds.completed.fils, a.live.refunds.pending.count, a.live.owedBack.count, a.live.balanceFils],
+  assert.deepEqual([a.live.capturedFils, a.live.refunds.completed.fils, a.live.refunds.due.count, a.live.owedBack.count, a.live.balanceFils],
     [0, 0, 0, 0, -167500]);
-  assert.deepEqual([a.test.capturedFils, a.test.payments, a.test.refunds.completed.fils], [242000 + 26000, 8, 52000 + 26000]);
-  console.log("✓ live totals leave out test payments and refunds on test payments or simulated ones; that activity is reported separately");
+  assert.deepEqual([a.test.capturedFils, a.test.payments, a.test.refunds.completed.fils], [242000 + 26000, 8, 52000]);
+  console.log("✓ live totals leave out test payments and refunds on test payments; that activity is reported separately");
   // 6. Add is safe to retry: the same submission (same id) leaves one row, even sent three times at once and again
   // later; two intentional additions with identical details (new ids) are two rows. A mismatched retry is refused.
   const C = await dinner(26000); dinnerIds.push(C);
@@ -167,6 +168,21 @@ try {
   r = await call(`/api/admin/dinners/${C}/expenses/${sub}`, { method: "PUT", body: { description: "Ice", amount: "42" } });
   assert.ok(r.body.cashVersion > v1, "a correction answers with a newer version");
   console.log("✓ add is safe to retry: one submission sent 4 times (3 at once) is one row; two intentional identical additions are two rows; a retry with different details or from another dinner is refused; every write moves cashVersion on");
+
+  // 7. A refund the host sends by hand counts only once she marks it; a test payment's never reaches the live totals.
+  const D = await dinner(26000); dinnerIds.push(D);
+  const liveB = await booking(D, 2, 26000, { status: "cancelled", refund: "pending" });
+  const testB = await booking(D, 1, 26000, { status: "cancelled", refund: "pending", test: true });
+  const mark = (id) => call(`/api/admin/dinners/${D}/bookings/${id}/refunded`, { method: "POST" });
+  let c = (await cashOf(D)).body;
+  assert.deepEqual([c.live.refunds.completed.fils, c.live.refunds.due.fils, c.live.balanceFils], [0, 52000, 52000], "due: not deducted");
+  assert.equal((await mark(testB)).status, 200);
+  c = (await cashOf(D)).body;
+  assert.deepEqual([c.live.refunds.completed.fils, c.live.balanceFils, c.test.refunds.completed.fils], [0, 52000, 26000], "a test refund stays out of live totals");
+  assert.deepEqual([(await mark(liveB)).status, (await mark(liveB)).status], [200, 200]);
+  c = (await cashOf(D)).body;
+  assert.deepEqual([c.live.refunds.completed, c.live.refunds.due.count, c.live.balanceFils], [{ fils: 52000, count: 1 }, 0, 0], "marked twice, deducted once");
+  console.log("✓ a refund due is not deducted until the host marks it as refunded (once, however often she presses); a test payment's refund never reaches the live totals");
 
   console.log("\nAll Ticket 11 checks passed.");
 } finally {

@@ -57,10 +57,10 @@ try {
     await new Promise((r) => setTimeout(r, 1000));
   }
   const read = async () => (await sql.query("select status, attempts, provider_id, last_error, sent_at from email_deliveries where booking_id = $1", [b.id]))[0];
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   const first = await read();
   console.log("After trigger 1:", JSON.stringify(first));
-  await fetch(`${BASE}/__scheduled`);
+  await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
   const second = await read();
   console.log("After trigger 2 (repeat):", JSON.stringify(second));
   if (first?.provider_id) {

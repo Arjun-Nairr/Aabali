@@ -1,5 +1,5 @@
 // Local end-to-end test for the owner (book, mock pay, inbox, Manage Booking, cancel, refund, host dashboard).
-// Starts one stand-in server on 8800 (Ziina payments and refunds, Resend with a browsable inbox, host sign-in) and the
+// Starts one stand-in server on 8800 (Ziina payments, Resend with a browsable inbox, host sign-in) and the
 // real Worker on 8797 pointed at it, on the dev database. Nothing reaches Ziina or Resend: the Worker gets stand-in URLs
 // and keys. Adds one dedicated DEV-OWNER-TEST dinner (once) and never deletes anything. Usage: npm run owner:test
 import { createServer } from "node:http";
@@ -22,7 +22,7 @@ if (!dinner) [dinner] = await sql.query(
    values ('2027-01-30T19:30:00+04:00', $1, 'DEV-OWNER-TEST, Mishka, Al Quds Street, Dubai', 10, 25000,
            'Development data: arrive from 7:15 pm; parking at the side entrance.', 'published') returning id`, [VENUE]);
 
-const intents = new Map(), refunds = new Map(), emails = [];
+const intents = new Map(), emails = [];
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const aed = (f) => `AED ${(f / 100).toFixed(2)}`;
 const page = (title, body) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -38,7 +38,7 @@ createServer(async (req, res) => {
   const send = (status, body, type = "application/json", headers = {}) =>
     res.writeHead(status, { "content-type": type, ...headers }).end(typeof body === "string" ? body : JSON.stringify(body));
 
-  // Ziina API stand-in (payment intents and refunds), called by the Worker.
+  // Ziina API stand-in (payment intents), called by the Worker.
   if (p === "/ziina/payment_intent" && req.method === "POST") {
     // Random, so intents made after a restart never repeat an id kept in Neon (payments.ziina_id is unique).
     const b = JSON.parse(raw), id = `pi_owner_${randomUUID()}`;
@@ -50,17 +50,6 @@ createServer(async (req, res) => {
   if (p.startsWith("/ziina/payment_intent/")) {
     const i = intents.get(decodeURIComponent(p.slice(22)));
     return i ? send(200, i) : send(404, {});
-  }
-  if (p === "/ziina/refund" && req.method === "POST") {
-    const b = JSON.parse(raw);
-    const r = refunds.get(b.id) ?? { id: b.id, payment_intent_id: b.payment_intent_id, amount: b.amount,
-      currency_code: b.currency_code, status: "completed", created_at: String(Date.now()), error: null };
-    refunds.set(b.id, r);
-    return send(200, r);
-  }
-  if (p.startsWith("/ziina/refund/")) {
-    const r = refunds.get(decodeURIComponent(p.slice(14)));
-    return r ? send(200, r) : send(400, { code: "REFUND_NOT_FOUND", message: "We are unable to find this refund." });
   }
 
   // Mock Ziina checkout page the buyer is sent to.
@@ -105,7 +94,7 @@ ${emails.length ? `<ul>${emails.map((e, n) => ({ e, n })).reverse().map(({ e, n 
   send(404, {});
 }).listen(+STUB_PORT, "127.0.0.1");
 
-const v = { ZIINA_API_URL: `${STUB}/ziina`, ZIINA_API_KEY: "owner-test-key", ZIINA_TEST: "true", ZIINA_REFUNDS: "true",
+const v = { ZIINA_API_URL: `${STUB}/ziina`, ZIINA_API_KEY: "owner-test-key", ZIINA_TEST: "true",
   ZIINA_WEBHOOK_SECRET: "owner-test-webhook-secret", PUBLIC_PREVIEW: "false",
   RESEND_API_URL: `${STUB}/resend`, RESEND_API_KEY: "owner-test-key", HOST_NOTIFY_EMAIL: "host@example.test",
   SITE_URL: SITE, MANAGE_LINK_SECRET: "owner-test-link-secret-not-used-anywhere-else",

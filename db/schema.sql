@@ -139,7 +139,9 @@ alter table bookings add constraint bookings_status_check check (status in ('hel
 alter table bookings add column if not exists cancelled_at timestamptz;
 alter table bookings add column if not exists cancelled_by text check (cancelled_by in ('buyer'));
 -- One refund per booking: the unique booking_id makes a repeated cancellation unable to create a second one.
--- simulated = true until Ticket 03 connects Ziina refunds (after Ticket 12); the amount is the original charge.
+-- The amount is the original charge. simulated, provider_id, attempts and last_error are left from the automatic-refund
+-- trial (Nov-Dec 2026): new rows set simulated = false, and only
+-- scripts/preview-audit.mjs still reads it (to find leftover simulated rows).
 create table if not exists refunds (
   id             uuid primary key default gen_random_uuid(),
   booking_id     uuid not null unique references bookings(id) on delete cascade,
@@ -164,9 +166,8 @@ create index if not exists refunds_pending_idx on refunds (created_at) where sta
 -- a retry that repeats the first request keeps the first answer). Null for older records: the reminder then goes out.
 alter table email_deliveries add column if not exists arrival_included boolean;
 
--- Ticket 03: Ziina test refunds. Rows with simulated = false are created at Ziina under their own id (client-generated
--- refund id); attempts and updated_at let one run at a time call Ziina. Test activity is identifiable by
--- payments.test = true (refunds join through payment_id), so Expenses can keep it out of live totals.
+-- Test activity is identifiable by payments.test = true (refunds join through payment_id), so Expenses keeps it out of
+-- live totals.
 alter table refunds add column if not exists attempts integer not null default 0;
 
 -- Ticket 11: the host's expenses for a dinner (description and AED amount), corrected in place. They belong to one
@@ -197,7 +198,7 @@ create table if not exists feedback (
   created_at timestamptz not null default now()
 );
 alter table email_deliveries drop constraint if exists email_deliveries_kind_check;
-alter table email_deliveries add constraint email_deliveries_kind_check check (kind in ('confirmation', 'host_cancellation', 'reminder', 'feedback'));
+alter table email_deliveries add constraint email_deliveries_kind_check check (kind in ('confirmation', 'host_cancellation', 'reminder', 'feedback', 'refund_sent'));
 
 -- Ticket 12: venue is now the public label (venue name or area); address is the private exact address. Carry
 -- forward, once (address is null only on the first run): the old venue text was the address the reminders sent, so it
@@ -207,6 +208,12 @@ alter table dinners add column if not exists address text;
 update dinners set address = venue, venue = btrim(split_part(venue, ',', 1)) where address is null;
 alter table dinners alter column address set default '';
 alter table dinners alter column address set not null;
+
+-- Refunds sent by hand (Dec 2026): the host can also cancel a booking, and marks a refund once she has sent it in Ziina.
+-- marked_by is the host's sign-in email; completed_at is when.
+alter table bookings drop constraint if exists bookings_cancelled_by_check;
+alter table bookings add constraint bookings_cancelled_by_check check (cancelled_by in ('buyer', 'host'));
+alter table refunds add column if not exists marked_by text;
 
 
 -- The private dinner photo album tables are in db/album.sql (applied on its own: npm run db:setup -- --album).

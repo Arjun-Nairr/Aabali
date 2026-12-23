@@ -29,7 +29,7 @@ const auth = createServer((req, res) => {
 // ZIINA_TEST=true on purpose: the preview switch alone must keep payments off. ZIINA_API_KEY points nowhere.
 const worker = spawn("npx", ["wrangler", "dev", "--port", "8772", "--ip", "127.0.0.1",
   "--var", "PUBLIC_PREVIEW:true", "--var", "ZIINA_TEST:true", "--var", "ZIINA_API_KEY:none", "--var", "ZIINA_API_URL:http://127.0.0.1:9",
-  "--var", "RESEND_API_KEY:none", "--var", "RESEND_API_URL:http://127.0.0.1:9", "--var", `MANAGE_LINK_SECRET:${SECRET}`, "--var", `SITE_URL:${BASE}`,
+  "--var", "RESEND_API_KEY:none", "--var", "HOST_NOTIFY_EMAIL:host@example.test", "--var", "RESEND_API_URL:http://127.0.0.1:9", "--var", `MANAGE_LINK_SECRET:${SECRET}`, "--var", `SITE_URL:${BASE}`,
   "--var", "NEON_AUTH_URL:http://127.0.0.1:8771", "--var", "HOST_USER_IDS:verify-host"], { shell: true, stdio: "ignore" });
 
 const sign = (id) => `${id}.${createHmac("sha256", SECRET).update(`manage:${id}`).digest("base64url")}`;
@@ -108,7 +108,7 @@ try {
   // The original receipt (hold token) now reports the cancellation and its refund, never "No payment was taken".
   const receipt = await call(`/api/holds/${hold.body.id}/payment`, { headers: ht });
   assert.deepEqual([receipt.body.outcome, receipt.body.refund?.status, receipt.body.refund?.amountFils, typeof receipt.body.cancelledAt],
-    ["cancelled", "completed", 2 * 28550, "string"], receipt.text);
+    ["cancelled", "due", 2 * 28550, "string"], receipt.text);
   assert.ok(!leaks(receipt.text), "the receipt shows the label only");
   const after = await call("/api/manage", { headers: { "x-manage-token": sign(hold.body.id) } });
   assert.equal(after.status, 200);

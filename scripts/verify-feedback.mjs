@@ -42,11 +42,11 @@ const auth = createServer((req, res) => {
 const worker = spawn("npx", ["wrangler", "dev", "--port", "8776", "--ip", "127.0.0.1", "--test-scheduled",
   "--var", "RESEND_API_URL:http://127.0.0.1:8775", "--var", "RESEND_API_KEY:verify-key", "--var", `MANAGE_LINK_SECRET:${SECRET}`,
   "--var", `SITE_URL:${BASE}`, "--var", `FEEDBACK_TEST_SCOPE:${MARK}`, "--var", `REMINDER_TEST_SCOPE:${MARK}`,
-  "--var", `REFUND_TEST_SCOPE:${MARK}`, "--var", "SIMULATED_REFUND_OUTCOME:pending",
+  "--var", `REFUND_TEST_SCOPE:${MARK}`, "--var", "HOST_NOTIFY_EMAIL:host@example.test",
   "--var", "NEON_AUTH_URL:http://127.0.0.1:8774", "--var", "HOST_USER_IDS:verify-host"], { shell: true, stdio: "ignore" });
 
 const sign = (id, purpose) => `${id}.${createHmac("sha256", SECRET).update(`${purpose}:${id}`).digest("base64url")}`;
-const run = (n = 1) => Promise.all([...Array(n)].map(() => fetch(`${BASE}/__scheduled`).then((r) => r.text())));
+const run = (n = 1) => Promise.all([...Array(n)].map(() => fetch(`${BASE}/cdn-cgi/handler/scheduled`).then((r) => r.text())));
 const sent = (id) => requests.filter((r) => r.key === `feedback/${id}`);
 const record = async (id) => (await sql.query(
   "select status, attempts, request_body is not null as stored from email_deliveries where booking_id = $1 and kind = 'feedback'", [id]))[0];

@@ -28,7 +28,7 @@ Each check starts its own Worker and removes only its own records:
 
 `wrangler.jsonc` has two named environments; the top level is local development only.
 - **`preview`:** Worker `aabali-preview`, `PUBLIC_PREVIEW=true` (payments off), no scheduled job, its own database.
-- **`production`:** Worker `aabali`, refunds through Ziina (`ZIINA_REFUNDS=true`), scheduled job on. For paid launch.
+- **`production`:** Worker `aabali`, scheduled job on. The host sends refunds in Ziina and marks them in the dashboard. For paid launch.
 
 Both environments rate-limit seat holds per client address: 5 a minute (`HOLD_LIMITER`). `public/_headers` stops any page being framed by another site.
 

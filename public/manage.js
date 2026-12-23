@@ -32,18 +32,16 @@ async function load() {
 
 const seatText = (n) => `${n} ${n === 1 ? "seat" : "seats"}`;
 const when = (iso) => `${dubai.date(iso)} at ${dubai.time(iso)}`;
-const REFUND = {
-  pending: (a) => `Your refund of ${a} is being processed.`,
-  completed: (a) => `Your refund of ${a} is complete.`,
-  failed: (a) => `Your refund of ${a} didn’t go through yet. A’abali has been notified and will follow up.`,
-};
+// The host sends refunds herself, then marks them.
+const REFUND = { due: () => "A’abali will send your refund and email you when it’s done.",
+  completed: (a) => `Your refund of ${a} has been sent. Your bank may take 5–7 business days to show it.` };
 
 function cancelHtml(b, notice) {
   const c = b.cancellation;
-  if (b.status === "cancelled") return `<div class="notice" role="status" tabindex="-1" id="cancel-result">Cancelled on ${when(c.cancelledAt)}. ${seatText(c.seatsReleased ?? b.seats)} released.
-      ${c.refund?.status ? `${REFUND[c.refund.status](aed(c.refund.amountFils))}<br><small>${c.refund.simulated ? "Test: this refund is simulated and no money moves." : "Test: this refund is made in Ziina test mode and no money moves."}</small>`
+  if (b.status === "cancelled") return `<div class="notice" role="status" tabindex="-1" id="cancel-result">Your booking is cancelled.
+      ${c.refund?.status ? `${REFUND[c.refund.status](aed(c.refund.amountFils))}<br><small>Refund ${aed(c.refund.amountFils)} · ${seatText(c.seatsReleased ?? b.seats)} released · cancelled on ${when(c.cancelledAt)}.${c.refund.test ? " This is a test booking, so no money moves." : ""}</small>`
         : `We have no refund record for this cancellation yet. Quote ${esc(b.reference)} if you contact A’abali.`}</div>`;
-  const policy = `<p class="fine"><strong>Test policy, not final:</strong> 7 days before dinner. Refunds in this test move no money.</p>`;
+  const policy = c.testPolicy ? `<p class="fine"><strong>Test policy, not final:</strong> 7 days before dinner. Refunds in this test move no money.</p>` : "";
   if (!c.eligible) return `<section class="pb-card"><h2>Cancel booking</h2>
       ${notice ? `<p class="form-error" role="alert">${esc(notice)}</p>` : ""}
       <p>Cancellation closed on ${when(c.cancelBy)}. To ask about your booking, contact A’abali and quote ${esc(b.reference)}.</p>${policy}</section>`;
@@ -51,8 +49,8 @@ function cancelHtml(b, notice) {
       <p>You can cancel the whole booking until <strong>${when(c.cancelBy)}</strong> for a refund of the original charge.</p>${policy}
       <button type="button" class="btn btn-ghost btn-block" id="cancel-start">Cancel this booking…</button>
       <div id="cancel-confirm" hidden>
-        <p class="notice">You’re cancelling the whole booking: <strong>${seatText(c.seats)}</strong> will be released for others to book, and
-          <strong>${aed(c.refundFils)}</strong> will be refunded (test: no money moves).</p>
+        <p class="notice">You’re cancelling the whole booking: <strong>${seatText(c.seats)}</strong> will be released for others to book.
+          A’abali will send your refund of <strong>${aed(c.refundFils)}</strong> and email you when it’s done. It isn’t instant.</p>
         <p class="form-error" role="alert" id="cancel-error"></p>
         <button type="button" class="btn btn-accent btn-block" id="cancel-yes">Yes, cancel my booking</button>
         <button type="button" class="btn btn-ghost btn-block" id="cancel-no" style="margin-top:10px">Keep my booking</button>

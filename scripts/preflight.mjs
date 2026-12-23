@@ -1,6 +1,6 @@
 // Deploy preflight (audit #15). Checks, without deploying, that a named environment in wrangler.jsonc is safe:
 //   preview:    payments off (PUBLIC_PREVIEW=true, ZIINA_TEST not "true"), no scheduled job, hold rate limit, secrets listed
-//   production: refunds through Ziina (ZIINA_REFUNDS=true), scheduled job on, hold rate limit, secrets listed
+//   production: scheduled job on, hold rate limit, secrets listed
 // and, for both, that public/_headers forbids framing. Then `wrangler deploy --dry-run --env <env>` validates and bundles
 // the Worker locally (nothing is uploaded). If you are logged in to Cloudflare it also lists which required secrets are
 // missing on that environment; otherwise it says that step was skipped.
@@ -27,9 +27,8 @@ if (env) {
     need(vars.ZIINA_TEST !== "true", "preview must not set ZIINA_TEST=true");
     need(Array.isArray(env.triggers?.crons) && env.triggers.crons.length === 0, "preview must have no cron (no reminders or surveys from the preview)");
   } else {
-    need(vars.ZIINA_REFUNDS === "true", "production must set ZIINA_REFUNDS=true, or refunds are only simulated (audit #2)");
     need(vars.PUBLIC_PREVIEW !== "true", "production must not set PUBLIC_PREVIEW");
-    need(env.triggers?.crons?.length > 0, "production needs the scheduled job (payment re-checks, refunds, emails)");
+    need(env.triggers?.crons?.length > 0, "production needs the scheduled job (payment re-checks, emails)");
   }
 }
 const headers = readFileSync(new URL("../public/_headers", import.meta.url), "utf8");
