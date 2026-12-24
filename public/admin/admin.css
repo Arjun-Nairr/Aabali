@@ -313,6 +313,11 @@ input:user-invalid { border-color: var(--urgent); border-width: 2px; }
 .brief dd > strong { font: 380 44px/1 var(--display); font-variation-settings: "SOFT" 100; margin-right: 4px; }
 .tally { display: flex; flex-wrap: wrap; gap: 6px; }
 .tally li { padding: 3px 11px; border-radius: 99px; background: var(--sunk); font-size: 14px; }
+.tally .tally-note { flex-basis: 100%; padding: 3px 0; background: none; font-weight: 800; color: var(--attn-ink); }
+.edit-booking fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.edit-booking .edit-guest { margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line); }
+.edit-booking .edit-guest legend { font-weight: 800; padding: 0; }
+.edit-chips { display: flex; flex-wrap: wrap; gap: 0 16px; margin-bottom: 8px; }
 .tally .tally-none { padding: 3px 0; background: none; color: var(--muted); }
 .kitchen tr.has-allergy { box-shadow: inset 3px 0 0 var(--attn-ink); padding-left: 10px; }
 .kitchen tr.party { border-top: 2px solid var(--line-strong); }

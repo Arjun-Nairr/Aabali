@@ -95,7 +95,7 @@ try {
   // 2. Totals from Neon before any expense.
   let a = (await cashOf(A)).body;
   assert.equal(a.priceFils, 30000);
-  assert.deepEqual(a.bookedPrices, [{ unitPriceFils: 26000, seats: 8 }, { unitPriceFils: 30000, seats: 1 }], "booked unit prices, separate from today's price");
+  assert.deepEqual(a.bookedPrices, [{ unitPriceFils: 26000, seats: 2 }, { unitPriceFils: 30000, seats: 1 }], "booked unit prices of current real bookings (no test or cancelled ones), separate from today's price");
   assert.deepEqual([a.live.capturedFils, a.live.payments], [52000 + 52000 + 26000 + 26000 + 26000 + 30000 + 30000, 7]);
   assert.deepEqual(a.live.refunds, { completed: { fils: 52000, count: 1 }, due: { fils: 78000, count: 3 } });
   assert.deepEqual(a.live.owedBack, { fils: 30000, count: 1 });

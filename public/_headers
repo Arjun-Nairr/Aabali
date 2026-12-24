@@ -8,3 +8,7 @@
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
   Strict-Transport-Security: max-age=31536000
+
+# The public preview shows test dinners: keep it out of search results. (Its full address, so the final site isn't affected.)
+https://aabali-preview.hermes-trading-agent.workers.dev/*
+  X-Robots-Tag: noindex

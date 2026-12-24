@@ -13,7 +13,7 @@
 .co-flow .steps li::before { content: "0" counter(s) " "; font-weight: 800; font-size: 13px; }
 .co-flow .steps li + li { margin-left: 10px; padding-left: 28px; background: linear-gradient(var(--line), var(--line)) left center / 18px 1px no-repeat; }
 .co-flow .steps li[aria-current] { font-weight: 800; color: var(--ink); }
-.co-flow .steps li[aria-current]::before { color: var(--accent); }
+.co-flow .steps li[aria-current]::before { color: var(--ink); }
 
 /* Grid: phone = one column; desktop = step + dinner card */
 .co-grid { display: block; padding-bottom: 150px; }
@@ -73,7 +73,7 @@
 .co-flow .seat > legend + * { clear: both; }
 .seat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .co-flow .seat h2 { display: flex; align-items: baseline; gap: 10px; font-size: 20px; font-weight: 800; min-width: 0; }
-.seat-no { color: var(--accent); font-size: 15px; font-weight: 800; letter-spacing: .08em; }
+.seat-no { color: var(--ink); font-size: 15px; font-weight: 800; letter-spacing: .08em; }
 .seat-name { overflow-wrap: anywhere; }
 .seat-name.empty { color: var(--muted); font-weight: 600; }
 .me { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
@@ -139,6 +139,9 @@
 .co-bar-terms a { color: var(--ink); font-weight: 700; }
 
 @media (min-width: 640px) { .co-row2 { grid-template-columns: 1fr 1fr; } }
+
+/* Short screens (zoomed in, or a phone on its side): the bar scrolls with the page instead of covering it */
+@media (max-width: 999px) and (max-height: 420px) { .co-flow .co-bar { position: static; } }
 
 /* Desktop: the dinner card beside the active step, carrying the total and the action */
 @media (min-width: 1000px) {

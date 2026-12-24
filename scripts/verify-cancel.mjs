@@ -286,7 +286,7 @@ try {
   hostMode = "ok";
   await sql.query("update email_deliveries set created_at = now() - interval '24 hours', updated_at = now() - interval '24 hours' where booking_id = $1", [sweepB]);
   await fetch(`${BASE}/cdn-cgi/handler/scheduled`);
-  assert.deepEqual(await hostDelivery(sweepB), { status: "failed", attempts: 5, stored: false, last_error: "Delivery could not be confirmed. Review in Resend." });
+  assert.deepEqual(await hostDelivery(sweepB), { status: "failed", attempts: 60, stored: false, last_error: "Delivery could not be confirmed. Review in Resend." });
   assert.equal(hostEmails(sweepB).length, 1, "not retried after the window");
   console.log(`✓ host email: the cancellation answered in ${took} ms without waiting; a lost reply is retried by the schedule (no second guest submission) with the same key and request, delivered once, and the stored request cleared; past 23 h it closes as failed`);
   // Ticket 03: with no signing secret configured, every webhook is refused, signed or not.

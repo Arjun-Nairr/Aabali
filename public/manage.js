@@ -62,21 +62,21 @@ function render(b, token, notice) {
   const seats = seatText(b.seats);
   const cancelled = b.status === "cancelled";
   const rows = [["Reference", esc(b.reference)]];
-  if (!cancelled) rows.push(["Address", b.address ? esc(b.address) : "We’ll email the exact address before dinner."]);
+  if (!cancelled && !b.closed) rows.push(["Address", b.address ? esc(b.address) : "We’ll email the exact address before dinner."]);
   if (b.arrivalDetails) rows.push(["Arrival", esc(b.arrivalDetails)]);
   show(cancelled ? "Booking cancelled" : "Your booking", `<p class="pb-status ${cancelled ? "is-off" : "is-ok"}">${cancelled ? "Cancelled" : "Confirmed"} · ${seats} · paid ${aed(b.totalFils)}</p>
     ${cancelled ? cancelHtml(b) : ""}
-    ${ticket(b.startsAt, esc(b.venue), rows, { past: cancelled, note: cancelled ? "" : "These details are private to your booking. Your reminder email the day before dinner repeats them." })}
-    <section class="pb-card"><h2>Guests</h2>
+    ${ticket(b.startsAt, esc(b.venue), rows, { past: cancelled, note: cancelled || b.closed ? "" : "These details are private to your booking." + (new Date(b.startsAt) - Date.now() > 864e5 ? " Your reminder email the day before dinner repeats them." : "") })}
+    ${b.closed ? `<section class="pb-card pb-card-quiet"><p>This dinner was some time ago, so this link no longer shows the address or guest details.</p></section>` : `<section class="pb-card"><h2>Guests</h2>
       <p class="fine">Booked by ${[b.booker.name, b.booker.email, b.booker.phone].filter(Boolean).map(esc).join(" · ")}</p>
       <ul class="rv-guests">${b.guests.map((g) => `<li>
         <strong>Seat ${g.seat} · ${esc(g.name)}</strong>
         ${g.allergies.length ? `<span class="allergy">Allergies: ${g.allergies.map(esc).join(", ")}</span>` : `<small>No allergies declared</small>`}
         ${g.diet !== "No restriction" ? `<small>${esc(g.diet)}</small>` : ""}${g.notes ? `<small>${esc(g.notes)}</small>` : ""}
-      </li>`).join("")}</ul></section>
-    ${cancelled ? "" : `${cancelHtml(b, notice)}<section class="pb-card pb-card-quiet"><h2>Need to change something?</h2>
+      </li>`).join("")}</ul></section>`}
+    ${cancelled || b.closed ? "" : `${cancelHtml(b, notice)}<section class="pb-card pb-card-quiet"><h2>Need to change something?</h2>
       <p>To change guest details, contact A’abali and quote ${esc(b.reference)}.</p></section>`}`, cancelled ? "Cancelled" : "Manage booking");
-  if (cancelled || !b.cancellation.eligible) return;
+  if (cancelled || b.closed || !b.cancellation.eligible) return;
   const confirm = $("#cancel-confirm"), start = $("#cancel-start");
   start.onclick = () => { confirm.hidden = false; start.hidden = true; $("#cancel-yes").focus(); };
   $("#cancel-no").onclick = () => { confirm.hidden = true; start.hidden = false; start.focus(); };

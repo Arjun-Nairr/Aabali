@@ -30,6 +30,7 @@ if (env) {
   } else {
     need(vars.PUBLIC_PREVIEW !== "true", "production must not set PUBLIC_PREVIEW");
     need(!(vars.ZIINA_TEST === "true" && vars.ZIINA_LIVE === "true"), "set ZIINA_TEST or ZIINA_LIVE, not both (both turns payments off)");
+    need(vars.AUTO_DELETE === "true", "production must set AUTO_DELETE=true (checkout tells guests when their details are deleted)");
     need(env.triggers?.crons?.length > 0, "production needs the scheduled job (payment re-checks, emails)");
   }
 }
@@ -41,6 +42,7 @@ if (problems.length) process.exit(1);
 console.log(`✓ env.${name}: configuration checks pass`);
 const v = env.vars ?? {};
 console.log(`  payments: ${v.PUBLIC_PREVIEW === "true" ? "off" : v.ZIINA_LIVE === "true" ? "LIVE, real money" : v.ZIINA_TEST === "true" ? "Ziina test mode, bookings are free" : "off"}`);
+if (name === "production") console.log("  not checked here: the database tables, test bookings in it (npm run preview:audit -- --db <VAR>), the Ziina webhook and the email domain. See README, Launch.");
 
 execSync(`npx wrangler deploy --dry-run --env ${name} --outdir .wrangler/preflight-${name}`, { stdio: "ignore" });
 console.log(`✓ wrangler deploy --dry-run --env ${name}: config valid and Worker bundles (nothing uploaded)`);

@@ -198,7 +198,7 @@ create table if not exists feedback (
   created_at timestamptz not null default now()
 );
 alter table email_deliveries drop constraint if exists email_deliveries_kind_check;
-alter table email_deliveries add constraint email_deliveries_kind_check check (kind in ('confirmation', 'host_cancellation', 'reminder', 'feedback', 'refund_sent'));
+alter table email_deliveries add constraint email_deliveries_kind_check check (kind in ('confirmation', 'host_cancellation', 'reminder', 'feedback', 'refund_sent', 'payment_owed_host', 'payment_owed_guest'));
 
 -- Ticket 12: venue is now the public label (venue name or area); address is the private exact address. Carry
 -- forward, once (address is null only on the first run): the old venue text was the address the reminders sent, so it
@@ -217,6 +217,17 @@ alter table refunds add column if not exists marked_by text;
 -- The same mark for a late or extra payment (resolution refund_needed): owed until refunded_at is set.
 alter table payments add column if not exists refunded_at timestamptz;
 alter table payments add column if not exists refunded_by text;
+
+-- Before launch (Dec 2026). client_key: a keyed hash of the network address a hold came from, for the cap on seats one
+-- connection can hold; removed a day after the hold ends. details_cleared_at: when the automatic delete removed this
+-- booking's private details (src/worker.js deleteOldDetails).
+alter table bookings add column if not exists client_key text;
+alter table bookings add column if not exists details_cleared_at timestamptz;
+-- Part of what a booking's private links are signed over. Raised when the host corrects the guest's email address, so the
+-- links in the message that went to the wrong address stop working.
+alter table bookings add column if not exists link_version integer not null default 0;
+-- Bumped when an email is deliberately sent again (a corrected address), so Resend gets a new idempotency key.
+alter table email_deliveries add column if not exists generation integer not null default 0;
 
 
 -- The private dinner photo album tables are in db/album.sql (applied on its own: npm run db:setup -- --album).

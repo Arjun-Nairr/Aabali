@@ -101,7 +101,7 @@ async function dinner(daysAgo, r = me) {
   // This run's own fixtures (ordinary and quota) are registered with the test Worker; other runs' dinners never are.
   const pool = r === me ? "run" : r === quota ? "quota" : null;
   if (pool) {
-    const res = await fetch(`${BASE}/__album-test/register`, { method: "POST", body: JSON.stringify({ dinnerId: d.id, pool }) });
+    const res = await fetch(`${BASE}/api/__album-test/register`, { method: "POST", body: JSON.stringify({ dinnerId: d.id, pool }) });
     if (!res.ok) throw new Error(`couldn't register fixture dinner ${d.id}: ${res.status} ${await res.text()}`);
   }
   return d.id;
@@ -372,7 +372,7 @@ try {
     assert.deepEqual([v.status, v.body.code, up.status, up.body.code, im.status], [403, "not_a_fixture", 403, "not_a_fixture", 403], who);
   }
   assert.deepEqual(await everything(), beforeOut, "no guest photo row was created or changed");
-  const realReg = await fetch(`${BASE}/__album-test/register`, { method: "POST", body: JSON.stringify({ dinnerId: N, pool: "run" }) });
+  const realReg = await fetch(`${BASE}/api/__album-test/register`, { method: "POST", body: JSON.stringify({ dinnerId: N, pool: "run" }) });
   assert.equal(realReg.status, 403, "a dinner with another label can't be registered");
   const late = await booking(B, "Late", 1);
   assert.equal((await upload(late.token, { bytes: P3 })).status, 201, "a test upload");

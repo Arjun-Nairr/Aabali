@@ -220,7 +220,7 @@ try {
   await pay(h9);
   setIntent(h9, "completed", { amount: 100 });
   assert.equal(await outcome(h9), "unconfirmed");
-  assert.equal((await payments(h9))[0].note, "Amount or currency did not match the booking");
+  assert.equal((await payments(h9))[0].note, "Amount or currency did not match the booking: Ziina shows AED 1.00");
   console.log("✓ a payment for a released hold or with the wrong amount is never confirmed and is flagged refund_needed");
 
   // 9. Confirmation email follows verified settlement: one per confirmed booking, however many updates arrive.

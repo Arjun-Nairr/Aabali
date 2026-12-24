@@ -16,7 +16,7 @@
   },
   "observability": { "enabled": true },
   // Audit #5: seat holds per client address (see holdRateLimited in src/worker.js). Generous enough for a guest who
-  // changes the seat count a few times; a script holding every seat is refused within the minute.
+  // changes the seat count a few times. The cap on seats one connection can hold at once is in createHold.
   "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1201", "simple": { "limit": 5, "period": 60 } }],
   // Re-checks unresolved Ziina payments (closed tabs, missed webhooks) and sends due emails. See scheduled() in src/worker.js.
   "triggers": { "crons": ["*/30 * * * *"] },
@@ -41,7 +41,8 @@
     // vars below: real money, owner approval first. The host sends refunds in Ziina and marks them in the dashboard (owner decision, 22 Dec 2026).
     "production": {
       "name": "aabali",
-      "vars": { "PHOTO_ALBUM": "false" },
+      // AUTO_DELETE: old guest details are removed by the scheduled job (deleteOldDetails). Production only.
+      "vars": { "PHOTO_ALBUM": "false", "AUTO_DELETE": "true" },
       "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1203", "simple": { "limit": 5, "period": 60 } }],
       "triggers": { "crons": ["*/30 * * * *"] },
       "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL",

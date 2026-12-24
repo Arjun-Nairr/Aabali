@@ -12,6 +12,7 @@ window.photoViewer = (o) => {
     const src = await o.src(at);
     if (mine !== asked) return; // a later step won
     if (src) Object.assign(big, { src, alt: o.alt(at) });
+    else { big.removeAttribute("src"); big.alt = "This photo didn’t load. Close it and try again."; } // never the previous photo under a new number
     Promise.resolve(o.src((at + 1) % n)).then((s) => { if (s) new Image().src = s; });
   }
   viewer.addEventListener("close", () => o.opener(at)?.focus());

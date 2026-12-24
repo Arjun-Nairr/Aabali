@@ -115,7 +115,7 @@ try {
   const rowsFor = (q) => /join payments p on p.id = b.confirmed_payment_id\s+where b.id = \$1/.test(q)
     ? [{ id: bookingId, dinner_id: "2c74a5b2-e629-482f-b310-bf4e24708d6c", seats: "1", starts_at: new Date().toISOString(), uploads_close: new Date(Date.now() + 864e5).toISOString(),
         viewing_close: new Date(Date.now() + 2 * 864e5).toISOString(), uploads_open: "t", viewing_open: "t" }]
-    : /as used/.test(q) ? [{ used: "0" }] : /as room/.test(q) ? [{ room: "104857600" }] : /select b.dinner_id, d.venue from bookings/.test(q) ? [{ dinner_id: "2c74a5b2-e629-482f-b310-bf4e24708d6c", venue: "VERIFY-ALBUM-quota" }]
+    : /select id, link_version from bookings/.test(q) ? [{ id: bookingId, link_version: null }] : /as used/.test(q) ? [{ used: "0" }] : /as room/.test(q) ? [{ room: "104857600" }] : /select b.dinner_id, d.venue from bookings/.test(q) ? [{ dinner_id: "2c74a5b2-e629-482f-b310-bf4e24708d6c", venue: "VERIFY-ALBUM-quota" }]
     : /select venue, status from dinners/.test(q) ? [{ venue: "VERIFY-ALBUM-quota", status: "draft" }] : [];
   const TESTVARS = { ...ENV, PHOTO_ALBUM: "true", ALBUM_TEST_SCOPE: "VERIFY-ALBUM-run", ALBUM_TEST_QUOTA_SCOPE: "VERIFY-ALBUM-quota", ALBUM_TEST_QUOTA_CAP: "1000" };
   const albumCalls = async (target) => {
@@ -135,7 +135,7 @@ try {
     headers: { "x-album-token": token, origin: "https://x.test", "x-photo-id": "94a1d30f-13b6-4115-bdfa-c7330c5bf67c" } }), TESTVARS, {}), rowsFor);
   assert.deepEqual([r0.status, (await r0.json()).code], [403, "not_a_fixture"]);
   assert.deepEqual(queries(refused).map((q) => q.query.split(" from ")[0]), ["select b.dinner_id, d.venue"], "only the booking lookup ran");
-  const reg = await standInFetch([], () => testEntry.fetch(new Request("https://x.test/__album-test/register", { method: "POST",
+  const reg = await standInFetch([], () => testEntry.fetch(new Request("https://x.test/api/__album-test/register", { method: "POST",
     body: JSON.stringify({ dinnerId: "2c74a5b2-e629-482f-b310-bf4e24708d6c", pool: "quota" }) }), TESTVARS, {}), rowsFor);
   assert.equal(reg.status, 200, "a draft dinner with the quota label registers");
   const deployed = await albumCalls(app.default), local = await albumCalls(testEntry);

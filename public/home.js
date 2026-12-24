@@ -72,16 +72,19 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("a[data-checkout]"), section = a?.closest("section[id]");
   if (section) history.replaceState(null, "", `#${section.id}`);
 });
-// The list loads after the page, so the browser's own scroll restoration can't land on it; take over for these two.
-const returning = ["#dates", "#next-table"].includes(location.hash);
+// The dinners and photos load after the page and push sections down, so the browser's own jump to a #section lands in the
+// wrong place. Go there again when they have loaded, unless the guest has already moved on.
+const returning = ["#dates", "#next-table", "#menu", "#questions"].includes(location.hash);
 if (returning) history.scrollRestoration = "manual";
-const returnTo = () => { if (returning) document.querySelector(location.hash).scrollIntoView({ behavior: "instant" }); };
+let moved = false;
+for (const e of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(e, () => { moved = true; }, { once: true, passive: true });
+const returnTo = () => { if (returning && !moved) document.querySelector(location.hash)?.scrollIntoView({ behavior: "instant" }); };
 
 // Past dinners: the newest photos of the public Photo Album (/api/album `latest`, at most four, newest first), dealt as
 // prints ahead of the place card. The album already leaves out unpublished photos and those awaiting permission.
 const CROP = { dsc05410: "50% 30%", dsc05402: "50% 45%", dsc05394: "50% 55%", dsc05437: "50% 60%" };
 const srcset = (path) => [480, 800, 1200].map((w) => `${path}-${w}.webp ${w}w`).join(", ");
-fetch("/api/album")
+const albumReady = fetch("/api/album")
   .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Album request failed (${r.status})`))))
   .then(({ photos, latest, fixed }) => {
     // Fixed photos: the server picks the approved original or its substitute; lazy loading and sizes are kept.
@@ -101,7 +104,7 @@ fetch("/api/album")
   })
   .catch((e) => console.error(e)); // the rest of the page doesn't depend on the album
 
-loadDinners()
+const dinnersReady = loadDinners()
   .then((list) => {
     const next = list.find((d) => d.seatsLeft > 0);
     dates(list, next);
@@ -111,12 +114,15 @@ loadDinners()
     const shown = next ?? list[0];
     if (shown) menu(shown);
     else noMenu("The menu is shared when the next dinner is announced.");
-    returnTo();
   })
   .catch((e) => {
     console.error(e);
-    noTable("Dinner details are unavailable right now.", "Please try again shortly.");
+    noTable("Dinner details are unavailable right now.", "Check your connection and try again.");
+    f("status").insertAdjacentHTML("beforeend", ` <button type="button" class="link" onclick="location.reload()">Try again</button>`);
     dates([]);
     f("dates-empty").textContent = "Dinner dates are unavailable right now. Please try again shortly.";
-    noMenu("The menu is shared when the next dinner is announced.");
+    noMenu("The menu is unavailable right now.");
+    f("menu-heading").textContent = "The menu";
   });
+dinnersReady.then(returnTo);
+Promise.all([albumReady, dinnersReady]).then(returnTo);

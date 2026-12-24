@@ -32,7 +32,7 @@ window.ticket = (startsAt, venue, rows = [], { note = "", past = false } = {}) =
 
 // Published, upcoming dinners with display strings added.
 window.loadDinners = async () => {
-  const r = await fetch("/api/dinners");
+  const r = await fetch("/api/dinners", { signal: AbortSignal.timeout(15000) }); // an unanswered request becomes an error with a retry
   if (!r.ok) throw new Error(`Dinners request failed (${r.status})`);
   return (await r.json()).map((d) => ({ ...d, date: dubai.dateYear(d.startsAt), time: dubai.time(d.startsAt) }));
 };

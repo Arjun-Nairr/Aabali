@@ -24,6 +24,30 @@ const state = {
   busy: false,
   saved: null, // { booker, guests } exactly as the server stored them; Review renders only from this
 };
+// This tab's storage; checkout still works (without surviving a reload) where the browser blocks it.
+const store = {
+  get(k) { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+// Tokens of this tab's holds, the newest last. Checkout makes each token before asking, so a hold whose answer was lost,
+// or one on another date, is still released by the next one instead of keeping those seats from everyone.
+let tokens = store.get("aabali.holds") ?? [];
+const keepTokens = (list) => { tokens = list.slice(-10); store.set("aabali.holds", tokens); };
+const newToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, "-").replace(/\//g, "_");
+// What the guest has typed, kept in this tab only until the booking is settled (payment.js), so Back or a reload doesn't
+// lose it. saved: the server has the same details.
+function keepDraft(saved = false) {
+  if (state.step === 1) saveGuests();
+  const f = $("#co").elements;
+  store.set("aabali.draft", { saved, guests: state.guests, booker: { name: f.bookerName.value, email: f.bookerEmail.value, phone: f.bookerPhone.value } });
+}
+function fillBooker(b) {
+  const f = $("#co").elements;
+  f.bookerName.value = b?.name ?? ""; f.bookerEmail.value = b?.email ?? ""; f.bookerPhone.value = b?.phone ?? "";
+}
+$("#co").addEventListener("input", () => { if (state.step === 1) keepDraft(); });
+$("#co").addEventListener("change", () => { if (state.step === 1) keepDraft(); });
+const toPayment = () => { location.replace(`payment.html?booking=${state.hold.id}`); return new Promise(() => {}); }; // stay locked while leaving
 const holdLive = () => state.hold && !state.expired && Date.now() < state.hold.endsAt;
 // Seats this buyer already holds on dinner d. Public availability counts them as taken, so add them back:
 // a buyer holding the last 2 seats can still choose that dinner and up to 2 seats.
@@ -67,7 +91,7 @@ function notice(text, action) {
     el.append(b);
   }
   el.hidden = !text;
-  if (text) el.focus({ preventScroll: true });
+  if (text) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: "center", behavior: "instant" }); }
 }
 
 function dateDetail(d) {
@@ -237,7 +261,7 @@ function render() {
   const d = held ? held.dinner : state.dinner;
   const seats = held ? held.seats : state.qty, price = held ? held.unitPriceFils : unitPrice(), total = price * seats;
   document.querySelectorAll("[data-panel]").forEach((p) => (p.hidden = +p.dataset.panel !== state.step));
-  document.querySelectorAll("[data-step]").forEach((s) => s.toggleAttribute("aria-current", +s.dataset.step === state.step));
+  document.querySelectorAll("[data-step]").forEach((s) => +s.dataset.step === state.step ? s.setAttribute("aria-current", "step") : s.removeAttribute("aria-current"));
   const avail = available(d), own = ownSeats(d);
   if (state.step === 0) {
     $("#venue-line").textContent = state.list === "loading" ? "Loading dinner dates…"
@@ -306,9 +330,15 @@ document.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => {
   busy(async () => { await refreshDinners(); go(0); });
 }));
 
-function expire() {
+// The hold is over. The guest may have paid in time (Back from Ziina, a second tab), so ask before saying it's gone.
+async function expire() {
   if (state.step === 1) saveGuests();
   state.expired = true;
+  state.busy = true;
+  render();
+  const r = state.hold && await api(`/api/holds/${state.hold.id}/payment`).catch(() => null);
+  if (r?.status === 200 && ["confirmed", "pending", "unconfirmed", "cancelled"].includes(r.body.outcome)) return toPayment();
+  state.busy = false;
   render();
   notice(EXPIRED_MSG);
 }
@@ -319,24 +349,30 @@ async function busy(fn) {
   finally { state.busy = false; render(); }
 }
 
+const heldDinner = (id, d) => ({ id, date: dubai.dateYear(d.startsAt), time: dubai.time(d.startsAt), venue: d.venue, startsAt: d.startsAt });
+const MOVED_MSG = (d) => `The host has just changed this dinner. It’s now on ${d.date} at ${d.time}${d.venue ? `, ${d.venue}` : ""}. Your seats are held.`;
 // Continue on Seats: hold the seats on the server (reusing a live hold for the same dinner and seat count).
 async function holdSeats() {
   if (holdLive() && state.hold.dinnerId === state.dinner.id && state.hold.seats === state.qty) return go(1);
   const asked = state.dinner; // the dinner the guest chose; its date/time/venue are what the hold is for
-  const replaces = state.hold && !state.expired ? { id: state.hold.id, token: state.hold.token } : undefined;
-  const { status, body } = await api("/api/holds", { method: "POST", body: { dinnerId: asked.id, seats: state.qty, replaces } });
+  const token = newToken(), replaces = tokens;
+  keepTokens([...tokens, token]); // before asking: the answer may never arrive
+  const { status, body } = await api("/api/holds", { method: "POST", body: { dinnerId: asked.id, seats: state.qty, token, replaces } });
   if (status === 201) {
-    // The hold response is the source of truth for seats and price; the dinner details come from the date the guest
-    // chose (same id). No availability refresh here, so a later list can't change what Guests and Review show.
-    const dinner = body.dinnerId === asked.id ? asked : dinners.find((d) => d.id === body.dinnerId) ?? asked;
+    keepTokens([body.token]);
+    // The hold response is the source of truth for seats, price, date and place. No availability refresh here, so a later
+    // list can't change what Guests and Review show.
     state.hold = { id: body.id, token: body.token, dinnerId: body.dinnerId, seats: body.seats, unitPriceFils: body.unitPriceFils,
       endsAt: Date.now() + body.secondsLeft * 1000, // server-relative, so a wrong device clock can't stretch the hold
-      dinner: { id: dinner.id, date: dinner.date, time: dinner.time, venue: dinner.venue, startsAt: dinner.startsAt } };
-    sessionStorage.setItem("aabali.hold", JSON.stringify({ id: body.id, token: body.token }));
+      dinner: heldDinner(body.dinnerId, body) };
+    store.set("aabali.hold", { id: body.id, token: body.token });
     state.expired = false;
     state.qty = body.seats;
-    return go(1);
+    go(1);
+    if (body.startsAt !== asked.startsAt || body.venue !== asked.venue) notice(MOVED_MSG(state.hold.dinner)); // moved since the list loaded
+    return;
   }
+  if (status < 500) keepTokens(replaces);
   // Refused: any previous hold is untouched on the server (it is released only when a new hold succeeds).
   const loaded = await refreshDinners();
   render();
@@ -371,7 +407,8 @@ async function saveDetails(details) {
   const { status, body } = await api(`/api/holds/${state.hold.id}/details`, { method: "PUT", body: details });
   if (status === 200) {
     state.saved = { booker: body.booker, guests: body.guests };
-    return go(2);
+    go(2);
+    return keepDraft(true);
   }
   if (status === 410 || status === 404) return expire();
   notice(body.error ?? "Those details couldn’t be saved. Please check them and try again.");
@@ -409,14 +446,17 @@ $("#co").addEventListener("submit", (e) => {
 async function pay() {
   // A lost connection leaves the payment unstarted or reused: the server shares one payment per hold, so trying again
   // is safe and never charges twice.
-  const res = await api(`/api/holds/${state.hold.id}/pay`, { method: "POST" }).catch(() => null);
+  const { startsAt, venue } = state.hold.dinner; // what this page shows: the server refuses if the dinner has moved
+  const res = await api(`/api/holds/${state.hold.id}/pay`, { method: "POST", body: { startsAt, venue } }).catch(() => null);
   if (!res) return notice("We couldn’t reach A’abali, so the payment didn’t start. Check your connection and press Pay again. Trying again won’t charge you twice.");
   const { status, body } = res;
   if (status === 200 && body.redirectUrl) {
     location.assign(body.redirectUrl);
     return new Promise(() => {}); // stay locked while the browser leaves for Ziina
   }
+  if (body.paid) return toPayment(); // already paid, or Ziina is still processing it
   if (status === 410 || status === 404) return expire();
+  if (body.dinner) { state.hold.dinner = heldDinner(state.hold.dinnerId, body.dinner); renderReview(); render(); }
   notice(body.error ?? "The payment couldn’t be started. Please try again.");
 }
 
@@ -441,7 +481,7 @@ async function init() {
   const config = await loadConfig();
   if (config.payments === false) return stop("Online booking isn’t open yet.", "Seats can’t be booked here for now. Dates and menus are on the homepage.");
   for (const el of document.querySelectorAll("[data-pay-test]")) el.hidden = config.test !== true;
-  try { if (!config.payments) throw new Error("Site settings didn't load"); dinners = await loadDinners(); state.list = "ready"; } catch (e) {
+  try { if (!config.payments) throw new Error("Site settings didn't load"); dinners = await loadDinners(); state.list = "ready"; if (await restoreHold()) return; } catch (e) {
     console.error(e);
     state.list = "error";
     renderDates();
@@ -449,7 +489,6 @@ async function init() {
     $("#retry-dates").onclick = () => busy(init); // retry the whole first load (selection rules included)
     return;
   }
-  if (await restoreHold()) return;
   const open = dinners.find((d) => d.seatsLeft);
   const requested = wanted && dinners.find((d) => d.id === wanted && d.seatsLeft);
   // A requested dinner that can't be booked selects nothing: the guest chooses an open date themselves.
@@ -471,27 +510,32 @@ async function init() {
 // Back from Ziina, or a reload: carry on with the hold this tab started (kept in sessionStorage) rather than holding
 // the seats a second time. The server's copy of the hold is the source of truth for seats, price and details.
 async function restoreHold() {
-  const saved = JSON.parse(sessionStorage.getItem("aabali.hold") || "null");
+  const saved = store.get("aabali.hold"), draft = store.get("aabali.draft");
+  if (draft) { state.guests = draft.guests ?? []; fillBooker(draft.booker); }
   if (!saved?.id || !saved.token) return false;
-  const r = await fetch(`/api/holds/${saved.id}`, { headers: { "x-hold-token": saved.token } }).catch(() => null);
-  const h = r?.ok ? await r.json().catch(() => null) : null;
-  // Back from Ziina before the receipt page has seen the booking: show its receipt. Once the receipt has shown a
-  // settled booking it clears aabali.hold (payment.js), so the next Reserve in this tab starts a new booking.
-  if (h?.status === "confirmed") { location.replace(`payment.html?booking=${h.id}`); return true; }
-  const listed = h && dinners.find((d) => d.id === h.dinnerId);
+  if (!tokens.includes(saved.token)) keepTokens([...tokens, saved.token]);
+  const r = await fetch(`/api/holds/${saved.id}`, { headers: { "x-hold-token": saved.token } });
+  if (r.status === 404) return false;
+  if (!r.ok) throw new Error(`Hold request failed (${r.status})`); // not "no hold": init offers Try again
+  const h = await r.json();
+  // Paid, or a payment on its way: show its page, never a second checkout. Once that page has shown a settled booking it
+  // clears aabali.hold (payment.js), so the next Reserve in this tab starts a new booking.
+  if (h.status === "confirmed" || h.paying) { location.replace(`payment.html?booking=${h.id}`); return true; }
+  const listed = dinners.find((d) => d.id === h.dinnerId);
+  // Another date chosen: the old hold's token stays in `tokens`, so holding the new date releases it.
   if (!listed || h.status !== "held" || !h.secondsLeft || (wanted && wanted !== h.dinnerId)) return false;
   state.hold = { id: h.id, token: saved.token, dinnerId: h.dinnerId, seats: h.seats, unitPriceFils: h.unitPriceFils,
-    endsAt: Date.now() + h.secondsLeft * 1000, dinner: { id: h.dinnerId, date: dubai.dateYear(h.startsAt), time: dubai.time(h.startsAt), venue: h.venue, startsAt: h.startsAt } };
+    endsAt: Date.now() + h.secondsLeft * 1000, dinner: heldDinner(h.dinnerId, h) };
   state.dinner = listed;
   state.qty = h.seats;
-  const guests = h.guests.map((g, i) => ({ name: g.name, allergies: g.allergies ?? [], diet: g.diet, notes: g.notes ?? "",
-    me: i === 0 && !!g.name && g.name === h.booker.name }));
-  state.guests = guests;
-  const f = $("#co").elements;
-  f.bookerName.value = h.booker.name ?? ""; f.bookerEmail.value = h.booker.email ?? ""; f.bookerPhone.value = h.booker.phone ?? "";
+  const ready = h.booker.name && h.guests.length === h.seats && draft?.saved !== false; // false: typed changes not saved yet
+  if (ready) {
+    state.guests = h.guests.map((g, i) => ({ name: g.name, allergies: g.allergies ?? [], diet: g.diet, notes: g.notes ?? "",
+      me: i === 0 && !!g.name && g.name === h.booker.name }));
+    fillBooker(h.booker);
+    state.saved = { booker: h.booker, guests: state.guests };
+  }
   renderDates();
-  const ready = h.booker.name && guests.length === h.seats;
-  if (ready) state.saved = { booker: h.booker, guests };
   go(ready ? 2 : 1);
   notice(`Your ${h.seats} ${h.seats === 1 ? "seat is" : "seats are"} still held. ${ready ? "Check the details and pay when you’re ready." : "Finish the guest details to continue."}`);
   return true;

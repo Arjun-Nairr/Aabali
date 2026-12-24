@@ -3,7 +3,7 @@
 // deployed Worker, whatever variables an environment has. It wraps the real Worker and changes two things for guest
 // album requests (views, images, uploads):
 // 1. Only bookings of fixture dinners this run has registered get through. The checks register each fixture dinner as
-//    they create it (POST /__album-test/register); a dinner is accepted only if it is a draft labelled with one of
+//    they create it (POST /api/__album-test/register); a dinner is accepted only if it is a draft labelled with one of
 //    this run's venue labels. A request naming any other booking is refused (403, code not_a_fixture) before the album
 //    handler runs, so it can't create, change or clean up anything. A request that names no booking at all goes on to
 //    the handler, which refuses it before touching the database.
@@ -21,7 +21,7 @@ const registered = new Map(); // dinner id -> "run" | "quota"
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
-    const isRegister = url.pathname === "/__album-test/register";
+    const isRegister = url.pathname === "/api/__album-test/register";
     if (!isRegister && !url.pathname.startsWith("/api/photo-album")) return worker.fetch(req, env, ctx);
     if (!env.ALBUM_TEST_SCOPE) return json({ error: "ALBUM_TEST_SCOPE is required: the checks' requests stay in their own fixtures" }, 500);
     const labels = { run: env.ALBUM_TEST_SCOPE, quota: env.ALBUM_TEST_QUOTA_SCOPE };

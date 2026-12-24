@@ -21,6 +21,7 @@ Each check starts its own Worker and removes only its own records:
 - `npm run verify` (dinners and access)
 - `verify:holds`, `verify:payments`, `verify:bookings`, `verify:cancel`
 - `verify:email`, `verify:reminder`, `verify:cash`, `verify:feedback`
+- `verify:prelaunch` (late payments, seat-hold limits, corrections, automatic delete; needs no port)
 - `verify:launch`, `verify:corrections`, `verify:preview` (security headers and the hold rate limit)
 - `verify:content`: needs `TEST_DATABASE_URL`, or add `-- --use-dev`.
 
@@ -40,7 +41,18 @@ Steps:
 
 `npm run verify:preview` checks the headers and the hold rate limit locally.
 
+### Launch (real payments, owner approval at each step)
+1. Create the production database and put its address in `.dev.vars` as `PRODUCTION_DATABASE_URL`. Never put it in `DATABASE_URL`: the checks write to that one.
+2. Create its tables: `npm run db:setup -- --db PRODUCTION_DATABASE_URL`, then the same with `--public-album`, and with `--album` if guest photos will be on.
+3. Verify the sending domain in Resend and set `EMAIL_FROM` to it. Guests get no email from an unverified domain.
+4. Create the host's account, add her user ID to `HOST_USER_IDS`, then remove `/sign-up/email` from `LIMITED_ROUTES` in `src/worker.js`.
+5. Set every production secret, run `npm run preflight -- --env production`, deploy, and connect the final domain. `SITE_URL` must match it.
+6. Register the Ziina webhook at `<site>/api/ziina/webhook` with `ZIINA_WEBHOOK_SECRET`.
+7. If this database ever took test payments: keep payments off for at least 20 minutes, then run `npm run preview:audit -- --db PRODUCTION_DATABASE_URL` until it is clean. Test bookings would otherwise keep real seats.
+8. Add `"ZIINA_LIVE": "true"` to the production vars and deploy. Make one small real booking, cancel it and refund it.
+
 ## Notes
 - **Payments:** confirmed only by the server reading the payment back from Ziina. The return page, the webhook (`POST /api/ziina/webhook`, signed with `ZIINA_WEBHOOK_SECRET`) and the scheduled job all trigger that read. Payments are off unless `ZIINA_TEST=true` (Ziina test mode) or `ZIINA_LIVE=true` (real money; not set anywhere yet). Setting both turns them off.
+- **Guests' details:** in production the scheduled job deletes unfinished bookings after 7 days, and allergies, diets and notes 90 days after the dinner (`deleteOldDetails`, on with `AUTO_DELETE=true`). Private booking links stop showing details 30 days after the dinner.
 - **Public preview:** `PUBLIC_PREVIEW=true` turns payments off in checkout and on the server.
 - **Guest photos:** photos showing guests or team (`public/photos/`) are not in this repository. They're served only while permission is recorded, and are added to a deployment separately.

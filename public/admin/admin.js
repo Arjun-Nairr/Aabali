@@ -20,7 +20,7 @@ let hostName = "";        // first name for the greeting, when the account has o
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", ...opts.headers } });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(body?.error || body?.message || `Request failed (${r.status})`), { status: r.status, needsConfirm: body?.needsConfirm });
+  if (!r.ok) throw Object.assign(new Error(body?.error || body?.message || `Request failed (${r.status})`), { status: r.status, needsConfirm: body?.needsConfirm, stale: body?.stale });
   return body;
 }
 
@@ -253,7 +253,9 @@ function loadView(v = viewName()) {
 for (const b of $$("[data-refresh]")) b.onclick = () => loadView();
 
 // ---- Dinners ----
-const past = (d) => new Date(d.startsAt) <= Date.now();
+// Tonight's dinner stays the current one while it's being served: it counts as past 6 hours after it starts. (No-shows and
+// cancelling follow the real start time, on the server.)
+const past = (d) => Date.parse(d.startsAt) + 6 * 36e5 <= Date.now();
 const statusText = (d) => (d.status === "published" ? "Published" : "Draft") + (past(d) ? " · past" : "");
 const shortDate = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const shortTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", hour: "numeric", minute: "2-digit", hour12: true });
@@ -289,6 +291,31 @@ async function loadDinners() {
   remember();
   renderSelected();
 }
+
+// The dinners again, for a desk left open (another device may have added, changed or deleted one). An answer that started
+// before a save here is dropped, and unsaved edits stay.
+let dinnersStamp = 0; // bumped by every save here
+async function refreshDinners() {
+  const stamp = dinnersStamp, list = await api("/api/admin/dinners");
+  if (savingDinner || stamp !== dinnersStamp) return;
+  const before = selected();
+  dinners = list;
+  if (!before) return;
+  const now = selected();
+  if (!now) { // deleted elsewhere
+    selectedId = nextDinner()?.id ?? dinners.at(-1)?.id ?? null; selectionVersion++; remember(); renderSelected();
+    if (route().page === "dinner") showView();
+  } else if (now.updatedAt !== before.updatedAt) {
+    if (!detailDrafts.has(now.id)) renderDetails();
+    renderMenu(now);
+    if (route().page === "dinner") drawDinnerPage();
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || $("#dash").hidden || Date.now() - overviewAt < 30000) return;
+  if (!["album", "today", "dinners"].includes(viewName())) loadView();
+  loadOverview();
+});
 
 // The one place the selected dinner changes. Refused while the dinner editor is saving: the save's answer belongs to
 // the dinner on screen, and its fields stay locked until it arrives.
@@ -374,9 +401,12 @@ async function refreshBookings(id) { // one dinner for the overview (after its d
 }
 async function loadOverview(force = false) {
   if (!force && (overviewBusy || Date.now() - overviewAt < 30000)) return;
-  const seq = ++overviewSeq, ids = dinners.map((d) => d.id);
+  const seq = ++overviewSeq;
   let i = 0, failed = 0, signedOut = false;
   overviewBusy = true;
+  if (overviewAt) await refreshDinners().catch((e) => { if (e.status === 401) signedOut = true; }); // the first time, start() has just loaded them
+  if (seq !== overviewSeq) return;
+  const ids = dinners.map((d) => d.id);
   const worker = async () => {
     while (i < ids.length && !signedOut) {
       const id = ids[i++], stamp = ++fetchStamp;
@@ -504,7 +534,7 @@ function drawToday() {
     ${next ? nextCard(next) : ""}
     <div class="today-grid">
       <section aria-labelledby="needs-h">
-        <div class="section-head"><h2 class="h2" id="needs-h" tabindex="-1">Needs you</h2>${n ? `<span class="muted">${plural(n, "thing")}</span>` : ""}</div>
+        <div class="section-head"><h2 class="h2" id="needs-h" tabindex="-1">Needs you</h2><span>${n ? `<span class="muted">${plural(n, "thing")}</span> ` : ""}<button type="button" class="link" data-overview-retry data-fk="refresh">Refresh</button></span></div>
         ${note}
         ${n ? `<ul class="tasks">${tasks.map(taskLi).join("")}</ul>`
           : note ? "" : loaded ? `<div class="calm">${CHECK}<div><h3>You’re all caught up</h3><p>Refunds to sort out, missing addresses and guest photos show up here when they need you.</p></div></div>`
@@ -579,6 +609,8 @@ const PLUS = ICON('<path d="M12 5v14M5 12h14"/>'), DOWN = ICON('<path d="M12 5v1
 // ---- Dinner details ----
 // Unsaved edits are kept per dinner ("new" for an unsaved one), so switching dinners or views never discards them.
 const detailDrafts = new Map();
+const detailBase = new Map(); // dinner id → the updatedAt those edits started from; the server refuses an older one
+let newDinnerId = crypto.randomUUID(); // names the unsaved dinner, so saving again after a lost answer can't add it twice
 const savedNew = new Map(); // save token (kept in the unsaved dinner's history entry) → the dinner it created
 let savingDinner = false;
 const draftKey = () => selectedId ?? "new";
@@ -593,7 +625,9 @@ function renderDetails() {
   };
   for (const [k, val] of Object.entries(v)) form[k].value = val;
   $("#edit-draft").hidden = !draft;
+  $("#edit-reload").hidden = true;
   $("#publish").hidden = !d;
+  $("#delete-dinner").hidden = d?.status !== "draft";
   $("#publish").textContent = d?.status === "published" ? "Unpublish" : "Publish";
   // One filled button: Publish while it's a draft, Save once it's published (or before it exists).
   $("#publish").classList.toggle("btn-quiet", d?.status === "published");
@@ -601,6 +635,7 @@ function renderDetails() {
 }
 
 $("#editor").addEventListener("input", () => {
+  if (selectedId && !detailDrafts.has(selectedId)) detailBase.set(selectedId, selected().updatedAt);
   detailDrafts.set(draftKey(), Object.fromEntries(new FormData($("#editor"))));
   $("#edit-draft").hidden = false;
 });
@@ -610,7 +645,7 @@ async function sendDinner(path, method, body) {
   const send = (b) => api(path, { method, body: JSON.stringify(b) });
   try { return await send(body); } catch (e) {
     if (!e.needsConfirm) throw e;
-    if (!confirm(`${e.message}\n\nSave this change?`)) throw new Error("Not saved. Your edits are still here.");
+    if (!confirm(`${e.message}\n\nSave this change?`)) throw Object.assign(new Error("Not saved. Your edits are still here."), { status: 409 });
     return send({ ...body, confirmed: true });
   }
 }
@@ -620,8 +655,8 @@ $("#editor").addEventListener("submit", (e) => {
   const body = Object.fromEntries(new FormData(e.target));
   const id = selectedId;
   act(id, () => id
-    ? sendDinner(`/api/admin/dinners/${id}`, "PUT", body).then((saved) => [saved, "Saved."])
-    : sendDinner("/api/admin/dinners", "POST", body).then((saved) => [saved, "Saved as a draft. Publish it when it’s ready for guests."]));
+    ? sendDinner(`/api/admin/dinners/${id}`, "PUT", { ...body, updatedAt: baseOf(id) }).then((saved) => [saved, "Saved."])
+    : sendDinner("/api/admin/dinners", "POST", { ...body, id: newDinnerId }).then((saved) => [saved, "Saved as a draft. Publish it when it’s ready for guests."]));
 });
 
 // Publish / unpublish sends the form's current values, so unsaved edits are saved together with the
@@ -630,10 +665,44 @@ $("#publish").onclick = () => {
   const form = $("#editor");
   if (!form.reportValidity()) return;
   const d = selected(), published = d.status !== "published";
-  const body = { published, dinner: Object.fromEntries(new FormData(form)) };
+  const body = { published, dinner: Object.fromEntries(new FormData(form)), updatedAt: baseOf(d.id) };
   act(d.id, () => sendDinner(`/api/admin/dinners/${d.id}/publish`, "POST", body)
     .then((saved) => [saved, published ? "Saved and published. Guests can now see this dinner." : "Saved and unpublished. This dinner is now a draft."]));
 };
+
+const baseOf = (id) => detailBase.get(id) ?? dinners.find((d) => d.id === id)?.updatedAt;
+// Our own save moves the dinner's version: unsaved edits in its other form (details or menu) carry on from it.
+function moveBase(id, from, to) {
+  if (detailBase.get(id) === from) detailBase.set(id, to);
+  const m = menuDrafts.get(id);
+  if (m?.base === from) m.base = to;
+}
+// Someone else changed the dinner: drop these edits and show it as it is now.
+$("#edit-reload").onclick = async () => {
+  detailDrafts.delete(selectedId); detailBase.delete(selectedId);
+  try { await refreshDinners(); renderDetails(); } catch (e) { $("#edit-error").textContent = e.message; }
+};
+$("#delete-dinner").onclick = async () => {
+  const d = selected();
+  if (savingDinner || !confirm(`Delete this draft?\n\n${dinnerLabel(d)}\n\nIts menu and expenses are deleted too. This can’t be undone.`)) return;
+  savingDinner = true;
+  lockDinner(true);
+  let error = "";
+  try { await api(`/api/admin/dinners/${d.id}`, { method: "DELETE" }); } catch (e) {
+    if (e.status === 401) { savingDinner = false; lockDinner(false); return start(); }
+    error = e.status ? e.message : LOST;
+  }
+  savingDinner = false;
+  lockDinner(false);
+  if (error) { $("#edit-error").textContent = error; return; }
+  dinnersStamp++;
+  dinners = dinners.filter((x) => x.id !== d.id);
+  detailDrafts.delete(d.id); detailBase.delete(d.id); menuDrafts.delete(d.id); overview.delete(d.id);
+  selectedId = nextDinner()?.id ?? dinners.at(-1)?.id ?? null; selectionVersion++; remember(); renderSelected();
+  location.hash = "#dinners";
+  toast("Draft deleted.");
+};
+const LOST = "The connection dropped before the answer came back. Check it, then try again. Trying again is safe.";
 
 // While Save, Publish or Unpublish is in flight, the editor fields, New dinner and moving to another dinner are locked
 // (selectDinner refuses), so nothing the host does can be overwritten by the response. The response is applied to the
@@ -649,11 +718,14 @@ async function act(id, request) {
   try {
     const [saved, msg] = await request();
     if (token) savedNew.set(token, saved.id);
+    dinnersStamp++;
+    if (!id) newDinnerId = crypto.randomUUID();
+    else moveBase(id, dinners.find((x) => x.id === id)?.updatedAt, saved.updatedAt);
     const i = dinners.findIndex((x) => x.id === saved.id);
     if (i >= 0) dinners[i] = { ...dinners[i], ...saved };
     else dinners.push({ ...saved, menu: [], menuConfirmed: false });
     dinners.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-    detailDrafts.delete(id ?? "new");
+    detailDrafts.delete(id ?? "new"); detailBase.delete(id);
     if (!id) {
       selectedId = saved.id; selectionVersion++; remember(); renderMenu(selected());
       // Still on the unsaved dinner: it's the same page, now saved (not a new arrival). Elsewhere, the host stays put.
@@ -673,15 +745,17 @@ async function act(id, request) {
   } catch (err) {
     $("#edit-ok").textContent = "";
     if (err.status === 401) return start();
-    $("#edit-error").textContent = err.message; // the host's edits stay in the form
-    if ($("#view-details").hidden) toast(`The dinner wasn’t saved: ${err.message} Your edits are still in Details.`);
+    const message = err.status ? err.message : LOST;
+    $("#edit-error").textContent = message; // the host's edits stay in the form
+    $("#edit-reload").hidden = !err.stale;
+    if ($("#view-details").hidden) toast(`The dinner wasn’t saved: ${message} Your edits are still in Details.`);
   } finally {
     savingDinner = false;
     lockDinner(false);
   }
 }
 function lockDinner(on) {
-  for (const s of ["#editor-fields", "#save", "#publish"]) $(s).disabled = on;
+  for (const s of ["#editor-fields", "#save", "#publish", "#delete-dinner"]) $(s).disabled = on;
   for (const b of $$("[data-new-dinner]")) b.disabled = on;
   $("#dinner-page").classList.toggle("is-locked", on);
 }
@@ -724,10 +798,15 @@ document.addEventListener("toggle", (e) => {
   if (id) e.target.open ? openRows.add(id) : openRows.delete(id);
 }, true);
 
+// The same lists as checkout (src/worker.js is the authority).
 const OTHER_DIET = "Other (add a note)";
-const dietCell = (g) => (g.diet === OTHER_DIET ? `<strong>Other:</strong> ${esc(g.notes) || `<span class="muted">no note</span>`}` : esc(g.diet));
+const ALLERGENS = ["Nuts", "Dairy", "Gluten", "Shellfish", "Egg", "Sesame"];
+const DIETS = ["No restriction", "Vegetarian", "Vegan", "Pescatarian", "Halal only", OTHER_DIET];
+const DELETED = `<span class="muted">Deleted after 90 days</span>`;
+const dietCell = (g) => (g.deleted ? DELETED : g.diet === OTHER_DIET ? `<strong>Other:</strong> ${esc(g.notes) || `<span class="muted">no note</span>`}` : esc(g.diet));
 const tag = (tone, text) => `<span class="pill pill-${tone}">${esc(text)}</span>`;
-const allergyList = (g) => g.allergies.length ? `<span>${g.allergies.map((a) => `<span class="allergen">${esc(a)}</span>`).join(" ")}</span>` : `<span class="muted">None</span>`;
+// Checkout has six tick boxes and a note for the rest, so a note can hold an allergy: never read "None" beside one.
+const allergyList = (g) => g.deleted ? DELETED : g.allergies.length ? `<span>${g.allergies.map((a) => `<span class="allergen">${esc(a)}</span>`).join(" ")}</span>` : g.notes ? `<strong>None ticked, read the note</strong>` : `<span class="muted">None</span>`;
 const seatsWord = (n) => `${n} ${n === 1 ? "seat" : "seats"}`;
 
 // What needs the host on a dinner. `list`: bookings with something to do (the Worker's attention: a refund to send).
@@ -807,8 +886,9 @@ function drawFinder() {
       ${tag(BOOK_TONE[h.status] ?? "off", h.status === "expired" ? `Hold expired ${dubai.date(h.holdExpiresAt)}, ${dubai.time(h.holdExpiresAt)}` : h.status === "released" ? "Hold released" : BOOKING[h.status] ?? h.status)}
       ${tag(PAY_TONE[h.payment] ?? "off", h.payment === "none" ? "No payment made" : PAYMENT[h.payment] ?? h.payment)}<br>
       <span class="fine">${["none", "failed", "cancelled"].includes(h.payment) ? "Not in a booking list: no payment was made and no seats are held, so there is nothing to do."
-        : "Not in a booking list: no seats are held and the payment hasn’t completed. If it completes, the booking appears in its dinner’s list with a refund to make."}</span></p>`).join("")
-    + (failed ? `<p class="form-error">${esc(finderRef.message)}</p>` : "");
+        : "Not in a booking list: no seats are held and the payment hasn’t completed. If it completes, the booking is confirmed if its seats are still free; otherwise a refund is due."}</span></p>`).join("")
+    + (failed ? `<p class="form-error">${esc(finderRef.message)}</p>` : "")
+    + (overviewFailed ? `<p class="form-error">Bookings for ${plural(overviewFailed, "dinner")} couldn’t be loaded, so this search may miss some. <button type="button" class="link" data-overview-retry>Try again</button></p>` : "");
   const loading = overviewBusy && !overviewAt;
   const status = finderHits.length ? `${plural(total, "booking")}${q ? "" : " coming up"}${total > finderHits.length ? `, first ${finderHits.length} shown` : ""}. Use the arrow keys, then Enter.`
     : loading ? "Loading bookings…"
@@ -829,6 +909,7 @@ async function finderLookup() {
   drawFinder();
   try {
     const hits = await api(`/api/admin/bookings?ref=${encodeURIComponent(`AB-${hex.toUpperCase()}`)}`); // the Worker strips one "AB-"
+    if (hits.some((h) => !dinners.some((d) => d.id === h.dinnerId))) await refreshDinners(); // a dinner added since this page loaded
     if (seq !== finderSeq) return;
     finderRef = { ref: hex, state: "done", hits };
   } catch (err) {
@@ -914,7 +995,7 @@ function bookingRow(x) {
   const name = x.booker.name || "Guest details not entered yet";
   const until = x.booking === "held" ? ` until ${dubai.time(x.holdExpiresAt)}` : "";
   const guests = x.guests.length
-    ? x.guests.map((g) => `${esc(g.name)}${g.allergies.length ? ` <span class="g-alg" title="Allergies: ${esc(g.allergies.join(", "))}">${esc(g.allergies.join(", "))}</span>` : ""}`).join(" · ")
+    ? x.guests.map((g) => `${esc(g.name)}${g.notes ? ` <span class="g-alg" title="${esc(g.notes)}">Note</span>` : ""}${g.allergies.length ? ` <span class="g-alg" title="Allergies: ${esc(g.allergies.join(", "))}">${esc(g.allergies.join(", "))}</span>` : ""}`).join(" · ")
     : `<span class="muted">Not entered yet</span>`;
   return `<details class="booking${x.attention ? " needs" : ""}${x.id === foundId ? " found" : ""}" id="b-${x.id}" data-id="${x.id}"${openRows.has(x.id) ? " open" : ""}>
     <summary data-fk="s-${x.id}">
@@ -933,10 +1014,13 @@ function bookingRow(x) {
           : "No refund record was found for this cancellation."}</p>` : ""}
       ${x.extraRefunded ? `<p class="cancel-note">${x.extraRefunded === 1 ? "A late or extra payment was" : `${x.extraRefunded} late or extra payments were`} marked as refunded.</p>` : ""}
       <p class="fine">Reference <strong>${x.reference}</strong> · booked by ${esc(x.booker.name || "—")} · ${esc(x.booker.email || "no email yet")} · ${esc(x.booker.phone || "no phone yet")}</p>
+      ${x.canEdit && !edits.has(x.id) ? `<p class="noshow"><button type="button" class="link" data-edit-booking="${x.id}" data-fk="ed-${x.id}">Correct details</button>
+        <button type="button" class="link" data-resend="${x.id}" data-fk="rs-${x.id}">Send confirmation again</button></p>` : ""}
+      ${edits.has(x.id) ? editForm(x) : ""}
       ${hostCancelHtml(x)}${noShowHtml(x)}${x.feedback ? feedbackItem(x) : x.feedbackEmail ? `<p class="fine">Feedback email ${FEEDBACK_EMAIL[x.feedbackEmail]}; no response yet.</p>` : ""}
-      ${x.guests.length ? `<table class="guests">
+      ${edits.has(x.id) ? "" : x.guests.length ? `<table class="guests">
         <thead><tr><th scope="col">Seat</th><th scope="col">Guest</th><th scope="col">Allergies</th><th scope="col">Dietary preference</th><th scope="col">Notes</th></tr></thead>
-        <tbody>${x.guests.map((g) => `<tr>
+        <tbody>${x.guests.map((g) => ({ ...g, deleted: x.detailsDeleted })).map((g) => `<tr>
           <td data-l="Seat">${g.seat}</td><td data-l="Guest"><strong>${esc(g.name)}</strong></td>
           <td data-l="Allergies">${allergyList(g)}</td><td data-l="Diet">${dietCell(g)}</td>
           <td data-l="Notes">${esc(g.notes) || `<span class="muted">—</span>`}</td></tr>`).join("")}</tbody>
@@ -944,6 +1028,77 @@ function bookingRow(x) {
     </div>
   </details>${dueBar(x)}`;
 }
+
+// Correcting a confirmed booking's details for a guest. What the host types is kept here (booking id → values), so a refresh
+// of the list never loses it.
+const edits = new Map(); // { dinnerId, booker, guests, busy, error }
+function editForm(x) {
+  const e = edits.get(x.id), fk = (k) => `data-fk="ef-${x.id}-${k}"`;
+  const field = (label, name, v, extra = "", k = name) => `<label class="field">${label}<input name="${name}" value="${esc(v)}" ${fk(k)} ${extra}></label>`;
+  return `<form class="edit-booking" data-edit-form="${x.id}" novalidate><fieldset${e.busy ? " disabled" : ""}><legend class="label">Correct details</legend>
+    ${field("Booked by", "bookerName", e.booker.name, 'maxlength="100" required')}
+    <div class="row2">${field("Email", "bookerEmail", e.booker.email, 'type="email" maxlength="254" required')}${field("Mobile", "bookerPhone", e.booker.phone, 'type="tel" maxlength="30" required')}</div>
+    <p class="fine">Changing the email sends the confirmation, with the private booking link, to the new address, and links already sent stop working.</p>
+    ${e.guests.map((g, i) => `<fieldset class="edit-guest" data-seat="${i}"><legend>Seat ${i + 1}</legend>
+      ${field("Guest name", "name", g.name, 'maxlength="100" required', `n${i}`)}
+      <div class="edit-chips" role="group" aria-label="Allergies, seat ${i + 1}">${ALLERGENS.map((a) => `<label class="check"><input type="checkbox" name="allergy" value="${a}" ${fk(`a${i}${a}`)}${g.allergies.includes(a) ? " checked" : ""}> ${a}</label>`).join("")}</div>
+      <div class="row2"><label class="field">Diet<select name="diet" ${fk(`d${i}`)}>${DIETS.map((d) => `<option${d === g.diet ? " selected" : ""}>${d}</option>`).join("")}</select></label>
+      ${field("Note for the kitchen", "notes", g.notes, 'maxlength="300"', `o${i}`)}</div></fieldset>`).join("")}
+    <p class="form-error" role="alert">${esc(e.error)}</p>
+    <div class="form-actions"><button class="btn btn-sm" ${fk("save")}>${e.busy ? "Saving…" : "Save details"}</button><button type="button" class="link" data-edit-cancel="${x.id}">Don’t save</button></div></fieldset></form>`;
+}
+document.addEventListener("input", (ev) => {
+  const form = ev.target.closest("[data-edit-form]");
+  if (!form) return;
+  const e = edits.get(form.dataset.editForm), v = (n) => form.elements[n].value;
+  e.booker = { name: v("bookerName"), email: v("bookerEmail"), phone: v("bookerPhone") };
+  e.guests = [...form.querySelectorAll("[data-seat]")].map((s) => ({ name: s.querySelector("[name=name]").value, diet: s.querySelector("[name=diet]").value,
+    notes: s.querySelector("[name=notes]").value, allergies: [...s.querySelectorAll("[name=allergy]:checked")].map((c) => c.value) }));
+});
+document.addEventListener("click", async (ev) => {
+  const ds = ev.target.dataset ?? {}, x = bookings?.bookings.find((b) => b.id === (ds.editBooking ?? ds.editCancel ?? ds.resend));
+  if (!x) return;
+  if (ds.editBooking) {
+    edits.set(x.id, { dinnerId: selectedId, error: "", booker: { name: x.booker.name ?? "", email: x.booker.email ?? "", phone: x.booker.phone ?? "" },
+      guests: Array.from({ length: x.seats }, (_, i) => ({ name: "", allergies: [], diet: DIETS[0], notes: "", ...x.guests[i] })) });
+    drawBookings();
+    return $(`[data-edit-form="${x.id}"] input`)?.focus();
+  }
+  if (ds.editCancel) { edits.delete(x.id); drawBookings(); return $(`[data-edit-booking="${x.id}"]`)?.focus(); }
+  if (!confirm(`Send the confirmation email again?\n\n${x.booker.name || "Guest"} · ${x.booker.email || "no email"}\n${x.reference}`)) return;
+  const dinnerId = selectedId;
+  ev.target.disabled = true;
+  try {
+    await api(`/api/admin/dinners/${dinnerId}/bookings/${x.id}/resend`, { method: "POST" });
+    toast(`Confirmation sent to ${x.booker.email}.`);
+  } catch (err) {
+    if (err.status === 401) return start();
+    toast(err.status ? err.message : "We couldn’t reach the server. Check your connection and try again.");
+  }
+  ev.target.disabled = false;
+  if (dinnerId === selectedId) loadBookings();
+});
+document.addEventListener("submit", async (ev) => {
+  const form = ev.target.closest("[data-edit-form]");
+  if (!form) return;
+  ev.preventDefault();
+  const id = form.dataset.editForm, e = edits.get(id);
+  if (e.busy || !form.reportValidity()) return;
+  Object.assign(e, { busy: true, error: "" });
+  drawBookings();
+  try {
+    const out = await api(`/api/admin/dinners/${e.dinnerId}/bookings/${id}/details`, { method: "PUT", body: JSON.stringify({ booker: e.booker, guests: e.guests }) });
+    edits.delete(id);
+    toast(!out.email ? "Details saved." : out.email === "sent" ? "Details saved, and the confirmation was sent to the new address."
+      : "Details saved, but the confirmation couldn’t be sent to the new address just now.");
+    if (e.dinnerId === selectedId) await loadBookings(); else refreshBookings(e.dinnerId);
+    $(`[data-edit-booking="${id}"]`)?.focus({ preventScroll: true });
+  } catch (err) {
+    if (err.status === 401) { e.busy = false; return start(); }
+    Object.assign(e, { busy: false, error: err.status ? err.message : LOST });
+    drawBookings();
+  }
+});
 
 // Guests: one line of seats, then the list. Bookings that need the host stay marked in the list.
 function bookingsHtml(b) {
@@ -966,6 +1121,7 @@ function taskTitle(x) {
   if (x.payment === "refund_due") return `Refund due · ${aed(x.cancellation.refund.amountFils)}`;
   if (x.refundsNeeded) return `Refund due · ${aed(x.refundsNeededFils)} · ${x.booking === "confirmed" || x.booking === "cancelled" ? "guest paid twice" : "paid, but not booked"}`;
   if (x.booking === "cancelled" && !x.cancellation?.refund) return "Check whether a refund is owed";
+  if (x.missedEmail) return "A guest hasn’t got their email";
   return "Needs a look";
 }
 function handleHtml(b) {
@@ -981,7 +1137,7 @@ function handleHtml(b) {
 // write), and each request a start number, so a summary older than the one shown (lower version, or the same version
 // from an earlier request) is ignored. Unsaved edits live in `cashDrafts` per row, so a redraw after another row's save
 // keeps them.
-let cash = null, cashSeq = 0, cashShownSeq = 0;
+let cash = null, cashSeq = 0, cashShownSeq = 0, cashOld = false; // cashOld: the last refresh failed
 const cashDrafts = new Map(); // "<dinner>/<expense id or new>" → { description, amount, error, key (new only) }
 const cashSaving = new Set(); // the same keys, while their save is in flight
 const cashKey = (eid) => `${selectedId}/${eid ?? "new"}`;
@@ -991,6 +1147,7 @@ function applyCash(dinnerId, data, seq) {
   const shown = cash?.dinnerId === dinnerId ? cash : null;
   if (shown && (data.cashVersion < shown.cashVersion || (data.cashVersion === shown.cashVersion && seq < cashShownSeq))) return;
   cash = { dinnerId, ...data };
+  cashOld = false;
   cashShownSeq = seq;
   drawCash();
 }
@@ -1002,8 +1159,9 @@ async function loadCash() {
   try {
     applyCash(id, await api(`/api/admin/dinners/${id}/cash`), seq);
   } catch (err) {
-    if (id !== selectedId || cash?.dinnerId === id) return; // keep the summary already shown
+    if (id !== selectedId) return;
     if (err.status === 401) return start();
+    if (cash?.dinnerId === id) { cashOld = true; return drawCash(); } // keep the summary already shown, and say so
     drawCash(null, err.message);
   }
 }
@@ -1057,7 +1215,7 @@ function drawCash(loading, error) {
       <p class="form-error" role="alert">${esc(r.error)}</p>${r.dirty && !r.error ? `<p class="fine cash-unsaved">Not saved yet: was ${esc(e.description)}, ${money(e.amountFils)}</p>` : ""}</form>`;
   };
   const n = row(undefined);
-  el.innerHTML = `
+  el.innerHTML = `${cashOld ? `<p class="form-error" role="alert">The latest figures couldn’t be loaded; showing the ones from before. <button type="button" class="link" data-retry-cash>Try again</button></p>` : ""}
     <div class="cash-col">
       <dl class="cash-sum" aria-label="Summary">
         <div><dt>Price per seat</dt><dd>${money(c.priceFils)}${booked.length ? `<small>Booked at ${booked.map((p) => `${money(p.unitPriceFils)} (${count(p.seats, "seat", "seats")})`).join(", ")}</small>` : ""}</dd></div>
@@ -1267,23 +1425,24 @@ document.addEventListener("click", async (e) => {
 function kitchenHtml(b) {
   const confirmed = b.bookings.filter((x) => x.booking === "confirmed");
   // An "Other" diet shows its note in the diet; the Notes column appears only when someone has another note.
-  const guests = confirmed.flatMap((x) => x.guests.map((g, i) => ({ ...g, party: i === 0, note: g.diet === OTHER_DIET ? "" : g.notes })));
-  const notes = guests.some((g) => g.note);
+  const guests = confirmed.flatMap((x) => x.guests.map((g, i) => ({ ...g, party: i === 0, deleted: x.detailsDeleted, note: g.diet === OTHER_DIET ? "" : g.notes })));
+  const notes = guests.some((g) => g.note), noted = guests.filter((g) => g.notes).length, deleted = guests.some((g) => g.deleted);
   const seats = confirmed.reduce((n, x) => n + x.seats, 0);
   const tally = (list) => Object.entries(list.reduce((m, k) => (m[k] = (m[k] ?? 0) + 1, m), {})).sort((a, c) => c[1] - a[1]);
   const allergies = tally(guests.flatMap((g) => g.allergies));
   const diets = tally(guests.map((g) => (g.diet === OTHER_DIET ? "Other (see notes)" : g.diet)).filter((x) => x !== "No restriction"));
   const chips = (t, empty) => t.length ? t.map(([k, n]) => `<li><strong>${n}</strong> ${esc(k)}</li>`).join("") : `<li class="tally-none">${empty}</li>`;
+  const readNotes = noted ? `<li class="tally-note">${plural(noted, "guest")} left a note. Read ${noted === 1 ? "it" : "them"} below: a note can hold an allergy.</li>` : "";
   return `
     <dl class="brief">
       <div><dt>Covers</dt><dd><strong>${seats}</strong> confirmed${b.heldSeats ? ` <span class="muted">· ${b.heldSeats} on hold not counted</span>` : ""}</dd></div>
-      <div><dt>Allergies</dt><dd><ul class="tally">${chips(allergies, "None declared")}</ul></dd></div>
-      <div><dt>Diets</dt><dd><ul class="tally">${chips(diets, "No restrictions")}</ul></dd></div>
+      <div><dt>Allergies</dt><dd><ul class="tally">${chips(allergies, deleted ? "Deleted after 90 days" : noted ? "None ticked" : "None declared")}${readNotes}</ul></dd></div>
+      <div><dt>Diets</dt><dd><ul class="tally">${chips(diets, deleted ? "Deleted after 90 days" : "No restrictions")}</ul></dd></div>
     </dl>
     ${guests.length < seats ? `<p class="fine">${seats - guests.length} confirmed ${seats - guests.length === 1 ? "seat has" : "seats have"} no guest details.</p>` : ""}
     ${guests.length ? `<table class="guests kitchen">
       <thead><tr><th scope="col">Guest</th><th scope="col">Allergies</th><th scope="col">Dietary preference</th>${notes ? `<th scope="col">Notes</th>` : ""}</tr></thead>
-      <tbody>${guests.map((g) => `<tr class="${[g.allergies.length && "has-allergy", g.party && "party"].filter(Boolean).join(" ")}">
+      <tbody>${guests.map((g) => `<tr class="${[(g.allergies.length || g.notes) && "has-allergy", g.party && "party"].filter(Boolean).join(" ")}">
         <td data-l="Guest"><strong>${esc(g.name)}</strong></td><td data-l="Allergies">${allergyList(g)}</td>
         <td data-l="Diet">${dietCell(g)}</td>${notes ? `<td data-l="Notes"${g.note ? "" : ` class="k-none"`}>${esc(g.note) || `<span class="muted">—</span>`}</td>` : ""}</tr>`).join("")}</tbody>
     </table>` : `<p class="empty">No confirmed guests yet. The kitchen brief lists confirmed guests only.</p>`}`;
@@ -1299,11 +1458,21 @@ function renderMenu(d) {
   $("#menu-form").hidden = !d;
   $("#menu-none").hidden = !!d;
   if (!d) return;
-  if (!menuDrafts.has(d.id)) menuDrafts.set(d.id, { dinnerId: d.id, items: d.menu.map((m) => ({ ...m })), confirmed: d.menuConfirmed });
+  if (!menuDrafts.get(d.id)?.dirty && !menuSaving.has(d.id)) menuDrafts.set(d.id, { dinnerId: d.id, items: d.menu.map((m) => ({ ...m })), confirmed: d.menuConfirmed, base: d.updatedAt });
   menuDraft = menuDrafts.get(d.id);
   drawMenuRows();
 }
 
+function menuEdited() {
+  menuDraft.dirty = true;
+  $("#menu-draft").hidden = false;
+}
+$("#menu-reload").onclick = async () => {
+  const id = menuDraft.dinnerId;
+  menuDrafts.delete(id); menuNotes.delete(id);
+  await refreshDinners().catch((e) => menuNotes.set(id, { error: e.message }));
+  renderMenu(selected());
+};
 function menuLabelNote() {
   const d = dinners.find((x) => x.id === menuDraft.dinnerId);
   $("#menu-for").textContent = `The homepage shows it as “${menuDraft.confirmed ? "The menu" : "Sample menu"}”${d.status === "published" ? "" : " once the dinner is published"}.`;
@@ -1333,12 +1502,14 @@ function drawMenuRows() {
   const note = menuNotes.get(menuDraft.dinnerId) ?? {};
   $("#menu-ok").textContent = saving ? "Saving…" : note.ok ?? "";
   $("#menu-error").textContent = saving ? "" : note.error ?? "";
+  $("#menu-reload").hidden = saving || !note.stale;
+  $("#menu-draft").hidden = !menuDraft.dirty;
   menuLabelNote();
 }
 
 $("#menu-rows").addEventListener("input", (e) => {
   const li = e.target.closest("li"), k = e.target.dataset.k;
-  if (li && k) menuDraft.items[+li.dataset.i][k] = e.target.value;
+  if (li && k) { menuDraft.items[+li.dataset.i][k] = e.target.value; menuEdited(); }
 });
 $("#menu-rows").addEventListener("click", (e) => {
   const act = e.target.dataset.act, li = e.target.closest("li");
@@ -1346,6 +1517,7 @@ $("#menu-rows").addEventListener("click", (e) => {
   const i = +li.dataset.i, items = menuDraft.items;
   if (act === "remove") items.splice(i, 1);
   else { const j = act === "up" ? i - 1 : i + 1; [items[i], items[j]] = [items[j], items[i]]; }
+  menuEdited();
   drawMenuRows();
   // Keep keyboard focus with the moved row, on the row that took the removed one's place, or on Add a dish.
   if (!items.length) return $("#menu-add").focus();
@@ -1354,23 +1526,26 @@ $("#menu-rows").addEventListener("click", (e) => {
 });
 $("#menu-add").onclick = () => {
   menuDraft.items.push({ course: "", name: "", description: "" });
+  menuEdited();
   drawMenuRows();
   $(`#menu-rows li:last-child [data-k="name"]`).focus();
 };
-$("#menu-confirmed").onchange = (e) => { menuDraft.confirmed = e.target.checked; menuLabelNote(); };
+$("#menu-confirmed").onchange = (e) => { menuDraft.confirmed = e.target.checked; menuEdited(); menuLabelNote(); };
 
 $("#menu-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const id = menuDraft.dinnerId;
   if (!e.target.reportValidity() || menuSaving.has(id)) return;
-  const body = JSON.stringify({ confirmed: menuDraft.confirmed, items: menuDraft.items });
+  const body = JSON.stringify({ confirmed: menuDraft.confirmed, items: menuDraft.items, updatedAt: menuDraft.base });
   menuSaving.add(id);
   menuNotes.delete(id);
   drawMenuRows();
   try {
     const saved = await api(`/api/admin/dinners/${id}/menu`, { method: "PUT", body });
     const d = dinners.find((x) => x.id === id);
-    Object.assign(d, { menu: saved.menu, menuConfirmed: saved.menuConfirmed });
+    dinnersStamp++;
+    moveBase(id, d.updatedAt, saved.updatedAt);
+    Object.assign(d, { menu: saved.menu, menuConfirmed: saved.menuConfirmed, updatedAt: saved.updatedAt });
     menuNotes.set(id, { ok: saved.menu.length
       ? `Menu saved: ${saved.menu.length} ${saved.menu.length === 1 ? "dish" : "dishes"}${saved.menuConfirmed ? ", confirmed" : ", shown as a sample"}.`
       : "Menu saved with no dishes." });
@@ -1380,7 +1555,7 @@ $("#menu-form").addEventListener("submit", async (e) => {
   } catch (err) {
     menuSaving.delete(id);
     if (err.status === 401) return start();
-    menuNotes.set(id, { error: err.message });
+    menuNotes.set(id, { error: err.status ? err.message : LOST, stale: err.stale });
     if (selectedId === id) drawMenuRows(); // keep the host's unsaved rows
   }
 });
@@ -1512,7 +1687,7 @@ $("#album-form").addEventListener("submit", async (e) => {
   try {
     applyAlbum(await api("/api/admin/album", { method: "PUT", body }));
     const shown = albumStatuses().filter(([c]) => c === "is-public").length;
-    $("#album-ok").textContent = `Album saved. ${shown} of ${albumDraft.length} ${albumDraft.length === 1 ? "photo is" : "photos are"} shown on the homepage.`;
+    $("#album-ok").textContent = `Album saved. ${shown} of ${albumDraft.length} ${albumDraft.length === 1 ? "photo is" : "photos are"} shown in the Photo Album.`;
   } catch (err) {
     if (err.status === 401) return start();
     $("#album-error").textContent = err.message;
@@ -1629,6 +1804,7 @@ $("#gp-list").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-act]");
   if (!b) return;
   const id = b.dataset.id, act = b.dataset.act;
+  if (act === "withdraw" && !confirm("Record that the guest withdrew their permission for public use? This can’t be undone here.")) return;
   if (act === "withdraw") return gpSend(id, { action: "permissions", publicOk: false }, `[data-perm="peopleCleared"][data-id="${id}"]`);
   gpSend(id, { action: act, replace: $(`[data-swap="${id}"]`)?.value ?? null }, "#gp-list button");
 });
@@ -1650,5 +1826,11 @@ async function drawSupplied(mine = gpRequest) {
         <p class="fine">${l.showsPeople ? (album.permissions[l.file] ? "Shows people · permission to publish confirmed" : "Shows people · permission not confirmed") : "No guests or team shown"}</p></div>
     </li>`).join("");
 }
+
+// Closing or reloading the tab with something typed and not saved: the browser asks first.
+addEventListener("beforeunload", (e) => {
+  const albumEdited = album && (JSON.stringify(albumDraft) !== JSON.stringify(album.album) || JSON.stringify(permDraft) !== JSON.stringify(album.permissions));
+  if (detailDrafts.size || edits.size || cashDrafts.size || albumEdited || [...menuDrafts.values()].some((m) => m.dirty)) e.preventDefault();
+});
 
 start();
