@@ -125,14 +125,14 @@ try {
   const ref = `AB-${due.slice(0, 8).toUpperCase()}`, link = `${BASE}/manage#${sign(due)}`;
   assert.deepEqual(r.body.to, ["ben@example.test"]);
   assert.equal(r.body.subject, `Your A’abali dinner · ${dubaiLong(starts_at)} · ${ref}`);
-  for (const part of [`Booking reference: ${ref}`, `Arrive: ${dubaiLong(starts_at)} (Dubai time)`, "Address: VERIFY-09 venue, Al Quds Street, Dubai",
+  for (const part of [`Booking reference: ${ref}`, `Dinner: ${dubaiLong(starts_at)} (Dubai time)`, "Address: VERIFY-09 venue, Al Quds Street, Dubai",
     "Arrival and parking: Arrive from 7:15 pm. Parking: VERIFY-09 basement, level B1.", "Guests: Ben guest 1, Ben guest 2", `Manage your booking: ${link}`])
     assert.ok(r.body.text.includes(part), `text includes ${part}`);
   assert.ok(r.body.html.includes(`href="${link}"`));
   assert.equal(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(starts_at)),
     new Date(new Date(starts_at).getTime() + 4 * 3600e3).toISOString().slice(11, 16), "the arrival time shown is Dubai time (UTC+4)");
   const [e] = sent(edited), [{ starts_at: newStart }] = await sql.query("select d.starts_at from dinners d join bookings b on b.dinner_id = d.id where b.id = $1", [edited]);
-  assert.ok(e.body.text.includes(`Arrive: ${dubaiLong(newStart)} (Dubai time)`) && e.body.text.includes("Address: VERIFY-09 NEW venue, Jumeirah")
+  assert.ok(e.body.text.includes(`Dinner: ${dubaiLong(newStart)} (Dubai time)`) && e.body.text.includes("Address: VERIFY-09 NEW venue, Jumeirah")
     && e.body.text.includes("Arrival and parking: Parking: VERIFY-09 NEW valet at the front"), "the edited dinner's current time, address and parking");
   console.log("✓ the reminder goes to the original buyer with the arrival time in Dubai time, exact address, arrival and parking details and the private Manage Booking link; an edited dinner is sent as it is now");
 

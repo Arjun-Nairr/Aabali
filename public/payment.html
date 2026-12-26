@@ -7,13 +7,17 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta name="robots" content="noindex">
   <title>Your booking · A’abali Supper Club</title>
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/nunito-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/fraunces-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/fraunces-italic-latin.woff2" crossorigin>
   <link rel="stylesheet" href="fonts.css">
+  <script>setTimeout(() => { if (!document.fonts.check("1em Nunito")) document.querySelector('[href$="fonts.css"]').disabled = true; }, 2500);</script><!-- see fonts.css -->
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="guest.css">
 </head>
 <body class="checkout guest">
   <!-- Shown only while payments run in Ziina test mode (/api/config), as in checkout. -->
-  <p class="preview-line" data-pay-test hidden>Development checkout: payments use Ziina test mode, so no money is charged.</p>
+  <p class="preview-line" data-pay-test hidden>Practice booking: no money is charged.</p>
   <header class="pb-head">
     <a href="./" class="pb-brand"><img src="assets/logomark.png" alt="" width="30"><span>A’abali</span></a>
     <span class="pb-where">Your booking</span>

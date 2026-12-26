@@ -28,7 +28,7 @@ Each check starts its own Worker and removes only its own records:
 ## Deploy (owner approval required)
 
 `wrangler.jsonc` has two named environments; the top level is local development only.
-- **`preview`:** Worker `aabali-preview`, `PUBLIC_PREVIEW=true` (payments off), no scheduled job, its own database.
+- **`preview`:** Worker `aabali-preview`, Ziina test mode (test card, no money moves; `PUBLIC_PREVIEW=true` turns booking off), no scheduled job. It shares the development database, so the checks above briefly show on the live preview.
 - **`production`:** Worker `aabali`, scheduled job on. The host sends refunds in Ziina and marks them in the dashboard. For paid launch.
 
 Both environments rate-limit seat holds per client address: 5 a minute (`HOLD_LIMITER`). `public/_headers` stops any page being framed by another site.
@@ -36,18 +36,17 @@ Both environments rate-limit seat holds per client address: 5 a minute (`HOLD_LI
 Steps:
 1. Set each secret listed under the environment's `secrets.required`: `npx wrangler secret put <NAME> --env preview`.
 2. Run `npm run preflight -- --env preview`. It checks the environment's safety settings and does a dry-run build. If you're logged in to Cloudflare, it also reports missing secrets.
-3. Run `npm run preview:audit -- --db <VAR>` against the preview database. It must report no development data.
-4. Deploy with `npx wrangler deploy --env preview`.
+3. Deploy with `npx wrangler deploy --env preview`.
 
 `npm run verify:preview` checks the headers and the hold rate limit locally.
 
 ### Launch (real payments, owner approval at each step)
-1. Create the production database and put its address in `.dev.vars` as `PRODUCTION_DATABASE_URL`. Never put it in `DATABASE_URL`: the checks write to that one.
-2. Create its tables: `npm run db:setup -- --db PRODUCTION_DATABASE_URL`, then the same with `--public-album`, and with `--album` if guest photos will be on.
+1. Create a separate production database (the checks must never touch the real site), turn on Neon Auth for it, add the final https address to its trusted domains, and put its address in `.dev.vars` as `PRODUCTION_DATABASE_URL`. Never put it in `DATABASE_URL`: the checks write to that one.
+2. Create its tables: `npm run db:setup -- --db PRODUCTION_DATABASE_URL`, then the same with `--public-album`, and with `--album` (guest photos are on).
 3. Verify the sending domain in Resend and set `EMAIL_FROM` to it. Guests get no email from an unverified domain.
 4. Create the host's account, add her user ID to `HOST_USER_IDS`, then remove `/sign-up/email` from `LIMITED_ROUTES` in `src/worker.js`.
 5. Set every production secret, run `npm run preflight -- --env production`, deploy, and connect the final domain. `SITE_URL` must match it.
-6. Register the Ziina webhook at `<site>/api/ziina/webhook` with `ZIINA_WEBHOOK_SECRET`.
+6. Check that the business name on Ziina's payment page is A’abali's, then register the Ziina webhook at `<site>/api/ziina/webhook` with `ZIINA_WEBHOOK_SECRET`.
 7. If this database ever took test payments: keep payments off for at least 20 minutes, then run `npm run preview:audit -- --db PRODUCTION_DATABASE_URL` until it is clean. Test bookings would otherwise keep real seats.
 8. Add `"ZIINA_LIVE": "true"` to the production vars and deploy. Make one small real booking, cancel it and refund it.
 

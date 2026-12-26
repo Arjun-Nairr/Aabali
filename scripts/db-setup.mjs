@@ -129,13 +129,14 @@ async function seedDinners() {
   // Development data only: venue, dates and prices are not confirmed.
   const venue = "Mishka", address = "Mishka, Al Quds Street, Dubai"; // public label, private address (Ticket 12)
   const arrival = "Development data. Arrival details are shared after booking.";
+  const at = (days) => `${new Date(Date.now() + days * 864e5).toISOString().slice(0, 10)}T19:30:00+04:00`;
   await sql.query(
     `insert into dinners (starts_at, venue, address, capacity, price_fils, arrival_details, status) values
-      ('2026-12-12T19:30:00+04:00', $1, $3, 32, 26000, $2, 'published'),
-      ('2026-12-19T19:30:00+04:00', $1, $3, 32, 26000, $2, 'draft'),
-      ('2027-01-09T19:30:00+04:00', $1, $3, 24, 28000, $2, 'published'),
-      ('2026-11-14T19:30:00+04:00', $1, $3, 32, 26000, $2, 'published')`,
-    [venue, arrival, address],
+      ($4, $1, $3, 32, 26000, $2, 'published'),
+      ($5, $1, $3, 32, 26000, $2, 'draft'),
+      ($6, $1, $3, 24, 28000, $2, 'published'),
+      ($7, $1, $3, 32, 26000, $2, 'published')`,
+    [venue, arrival, address, at(14), at(21), at(42), at(-28)],
   );
   console.log("Seeded 4 dev dinners: 2 upcoming published, 1 draft, 1 past published.");
 }

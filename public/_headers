@@ -12,3 +12,11 @@
 # The public preview shows test dinners: keep it out of search results. (Its full address, so the final site isn't affected.)
 https://aabali-preview.hermes-trading-agent.workers.dev/*
   X-Robots-Tag: noindex
+
+# Fonts never change under the same name: keep them, so later pages don't ask again. (A new version needs a new file name.)
+/assets/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Photos: a day.
+/assets/*.webp
+  Cache-Control: public, max-age=86400

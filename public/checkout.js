@@ -1,6 +1,6 @@
 // Checkout. Dinners come from /api/dinners (Neon). Continue on Seats creates a real 15-minute hold on the server;
 // Guests saves the booker and one block per seat against that hold. Pay sends the buyer to Ziina's hosted checkout.
-// While payments are off (/api/config: always on the public preview) checkout says so at the start, before anyone types
+// While payments are off (/api/config) checkout says so at the start, before anyone types
 // their details; the server refuses a payment either way.
 const S = SITE;
 let dinners = [];
@@ -74,7 +74,7 @@ $("#policy").textContent = S.cancellationPolicy;
 async function api(path, { method = "GET", body } = {}) {
   const headers = { "content-type": "application/json" };
   if (state.hold) headers["x-hold-token"] = state.hold.token;
-  const r = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
+  const r = await fetch(path, { method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 }
 
@@ -212,6 +212,16 @@ $("#guests").addEventListener("change", (e) => {
   note.setCustomValidity("");
 });
 $("#guests").addEventListener("input", (e) => { if (e.target.name === "notes") e.target.setCustomValidity(""); });
+// The server's own rules (validateDetails in src/worker.js), so a mistake is reported at its field.
+function checkFields() {
+  const f = $("#co").elements, set = (el, bad, text) => el.setCustomValidity(bad ? text : "");
+  set(f.bookerName, !f.bookerName.value.trim(), "Add your full name.");
+  set(f.bookerEmail, !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.bookerEmail.value.trim()), "Add a valid email address, like name@example.com.");
+  set(f.bookerPhone, (f.bookerPhone.value.match(/\p{Nd}/gu) ?? []).length < 6 || /\p{L}/u.test(f.bookerPhone.value), "Add a valid mobile number.");
+  document.querySelectorAll(".seat [name=guestName]").forEach((el, i) => set(el, !el.value.trim(), `Add a name for seat ${i + 1}.`));
+  checkDietNotes();
+}
+$("#co").addEventListener("input", (e) => e.target.setCustomValidity?.(""));
 function checkDietNotes() {
   document.querySelectorAll(".seat").forEach((el, i) => {
     const note = el.querySelector("[name=notes]"), name = el.querySelector("[name=guestName]").value.trim();
@@ -239,7 +249,8 @@ function renderReview() {
 
 // The dinner card (desktop) / strip (phone): what is held once a hold exists, otherwise the chosen date.
 function renderDinner(d, seats) {
-  $("#dinner-card").hidden = !d;
+  const loading = state.list === "loading"; // the card and the deadline keep their places while the dates load
+  $("#dinner-card").hidden = !d && !loading;
   if (!d) { $("#d-terms").textContent = ""; $("#bar-terms").hidden = true; return; }
   const when = new Date(d.startsAt);
   $("#d-day").textContent = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric" }).format(when);
@@ -277,7 +288,7 @@ function render() {
         <button type="button" class="btn btn-ghost" data-fit>Book ${n} ${n === 1 ? "seat" : "seats"} instead</button>
         <span class="fine">or choose another date above.</span>`;
     }
-    $("#seat-deadline").hidden = !d;
+    $("#seat-deadline").hidden = !d && state.list !== "loading";
     if (d) $("#seat-deadline").textContent = deadlineText(d.startsAt);
     // While a hold request is pending, the date and seat count are frozen so what's shown can't drift from what
     // the server is holding.
@@ -336,7 +347,9 @@ async function expire() {
   state.expired = true;
   state.busy = true;
   render();
-  const r = state.hold && await api(`/api/holds/${state.hold.id}/payment`).catch(() => null);
+  const hold = state.hold;
+  const r = hold && await api(`/api/holds/${hold.id}/payment`).catch(() => null);
+  if (state.hold !== hold) return; // a new hold arrived meanwhile
   if (r?.status === 200 && ["confirmed", "pending", "unconfirmed", "cancelled"].includes(r.body.outcome)) return toPayment();
   state.busy = false;
   render();
@@ -345,7 +358,7 @@ async function expire() {
 
 async function busy(fn) {
   state.busy = true; render();
-  try { await fn(); } catch (e) { console.error(e); notice("Something went wrong. Please try again."); }
+  try { await fn(); } catch (e) { console.error(e); notice("We couldn’t reach A’abali. Check your connection and try again. What you’ve typed is still here."); }
   finally { state.busy = false; render(); }
 }
 
@@ -418,15 +431,19 @@ $("#co").addEventListener("submit", (e) => {
   e.preventDefault();
   if (state.busy) return;
   if (state.expired) {
-    // Restart: back to Seats with fresh availability; guest and booker details stay as typed.
-    state.expired = false;
-    state.hold = null;
-    notice(null);
-    return busy(async () => { await refreshDinners(); go(0); });
+    // Hold the same seats again if they're still free; otherwise Seats shows what is. Everything typed stays.
+    return busy(async () => {
+      await refreshDinners();
+      state.expired = false;
+      state.hold = null;
+      go(0);
+      if (state.list === "ready" && fits()) await holdSeats();
+    });
   }
   if (state.step === 0) return busy(holdSeats);
   if (state.step === 1) {
-    checkDietNotes();
+    notice(null);
+    checkFields();
     if (!$("#co").reportValidity()) return;
     if (!holdLive()) return expire();
     saveGuests();
@@ -467,6 +484,7 @@ function tick() {
   if (!state.hold || state.expired) return;
   const s = Math.max(0, Math.round((state.hold.endsAt - Date.now()) / 1000));
   if (s === 0) return expire();
+  $("#hold-soon").textContent = s <= 120 ? "Your seats are held for less than two more minutes." : "";
   el.textContent = `Seats held for ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 setInterval(tick, 1000);
@@ -478,10 +496,12 @@ function stop(title, text) {
 }
 async function init() {
   render(); // Continue stays disabled while the list loads
+  const first = loadDinners(); // asked for together with the settings, so the page fills in sooner
+  first.catch(() => {});
   const config = await loadConfig();
   if (config.payments === false) return stop("Online booking isn’t open yet.", "Seats can’t be booked here for now. Dates and menus are on the homepage.");
   for (const el of document.querySelectorAll("[data-pay-test]")) el.hidden = config.test !== true;
-  try { if (!config.payments) throw new Error("Site settings didn't load"); dinners = await loadDinners(); state.list = "ready"; if (await restoreHold()) return; } catch (e) {
+  try { if (!config.payments) throw new Error("Site settings didn't load"); dinners = await first; state.list = "ready"; if (await restoreHold()) return; } catch (e) {
     console.error(e);
     state.list = "error";
     renderDates();
@@ -514,7 +534,7 @@ async function restoreHold() {
   if (draft) { state.guests = draft.guests ?? []; fillBooker(draft.booker); }
   if (!saved?.id || !saved.token) return false;
   if (!tokens.includes(saved.token)) keepTokens([...tokens, saved.token]);
-  const r = await fetch(`/api/holds/${saved.id}`, { headers: { "x-hold-token": saved.token } });
+  const r = await fetch(`/api/holds/${saved.id}`, { headers: { "x-hold-token": saved.token }, signal: AbortSignal.timeout(15000) });
   if (r.status === 404) return false;
   if (!r.ok) throw new Error(`Hold request failed (${r.status})`); // not "no hold": init offers Try again
   const h = await r.json();

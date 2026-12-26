@@ -39,9 +39,9 @@ const REFUND = { due: () => "A’abali will send your refund and email you when 
 function cancelHtml(b, notice) {
   const c = b.cancellation;
   if (b.status === "cancelled") return `<div class="notice" role="status" tabindex="-1" id="cancel-result">Your booking is cancelled.
-      ${c.refund?.status ? `${REFUND[c.refund.status](aed(c.refund.amountFils))}<br><small>Refund ${aed(c.refund.amountFils)} · ${seatText(c.seatsReleased ?? b.seats)} released · cancelled on ${when(c.cancelledAt)}.${c.refund.test ? " This is a test booking, so no money moves." : ""}</small>`
+      ${c.refund?.status ? `${REFUND[c.refund.status](aed(c.refund.amountFils))}<br><small>Refund ${aed(c.refund.amountFils)} · ${seatText(c.seatsReleased ?? b.seats)} released · cancelled on ${when(c.cancelledAt)}.${c.refund.test ? " This is a practice booking, so no money moves." : ""}</small>`
         : `We have no refund record for this cancellation yet. Quote ${esc(b.reference)} if you contact A’abali.`}</div>`;
-  const policy = c.testPolicy ? `<p class="fine"><strong>Test policy, not final:</strong> 7 days before dinner. Refunds in this test move no money.</p>` : "";
+  const policy = c.testPolicy ? `<p class="fine">This is a practice booking, so no money moves.</p>` : "";
   if (!c.eligible) return `<section class="pb-card"><h2>Cancel booking</h2>
       ${notice ? `<p class="form-error" role="alert">${esc(notice)}</p>` : ""}
       <p>Cancellation closed on ${when(c.cancelBy)}. To ask about your booking, contact A’abali and quote ${esc(b.reference)}.</p>${policy}</section>`;

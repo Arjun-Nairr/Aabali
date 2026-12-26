@@ -16,7 +16,9 @@
 .co-flow .steps li[aria-current]::before { color: var(--ink); }
 
 /* Grid: phone = one column; desktop = step + dinner card */
-.co-grid { display: block; padding-bottom: 150px; }
+.co-grid { display: flex; flex-direction: column; padding-bottom: 150px; }
+.co-side { display: contents; }
+.co-dinner { order: -1; }
 .co-flow .co-main { max-width: none; margin: 0; padding: 24px 20px 0; }
 .co-flow .co-main > .notice:first-child { margin-top: 0; }
 
@@ -48,7 +50,7 @@
 .co-flow .stepper { border-color: var(--ink); border-radius: 99px; background: var(--card); }
 .co-flow .stepper button { width: 44px; height: 44px; border-radius: 99px; font-weight: 400; font-size: 24px; }
 .co-flow .stepper output { min-width: 32px; font-size: 20px; font-weight: 800; }
-.back-link { display: inline-block; margin: 0 0 18px; color: var(--ink); font-weight: 700; font-size: 15px; text-underline-offset: 3px; }
+.back-link { display: inline-block; margin: -10px 0 8px; padding: 10px 0; color: var(--ink); font-weight: 700; font-size: 15px; text-underline-offset: 3px; }
 .back-link::before { content: "←"; margin-right: 8px; }
 .fit { margin: 16px 0 0; padding: 14px 16px; border-left: 3px solid var(--accent); background: var(--card); scroll-margin-bottom: 270px; }
 .fit p { margin: 0 0 10px; }
@@ -59,7 +61,7 @@
 
 /* Fields and cards */
 .co-flow input:not([type=checkbox]):not([type=radio]), .co-flow select { min-height: 50px; padding: 0 14px; background: #fff; border-radius: 4px; }
-.co-flow input:focus-visible, .co-flow select:focus-visible { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgb(225 37 27 / .3); }
+.co-flow input:focus-visible, .co-flow select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-color: var(--ink); }
 .co-flow .card { margin-top: 24px; padding: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
 .co-flow .card .label { margin-bottom: 14px; }
 .co-flow .field-last { margin-bottom: 0; }
@@ -91,7 +93,8 @@
 /* Review */
 .co-flow .rv { padding: 18px 0; }
 .co-flow .rv:last-of-type { border-bottom: 0; }
-.co-flow .rv-guests li { display: grid; gap: 6px; padding: 14px 0; }
+#rv-booker { overflow-wrap: anywhere; }
+.co-flow .rv-guests li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 14px 0; }
 .co-flow .rv-guests li + li { border-top: 1px dashed var(--line); }
 .co-flow .rv-guests strong { font-weight: 800; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -120,8 +123,8 @@
 .co-flow .co-sum { display: grid; grid-template-columns: none; gap: 0; max-width: none; margin: 0; }
 .co-flow .co-sum strong { font-size: 24px; font-weight: 800; line-height: 1.1; }
 .co-flow .co-sum span:first-of-type, #sum-line { color: var(--muted); font-size: 13px; }
-.co-flow .hold { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 700; font-size: 13px; }
-.co-flow .hold::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.co-flow .hold { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.co-flow .hold::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .co-flow .co-bar .btn { width: auto; max-width: none; margin: 0; padding: 0 24px; }
 .co-qty { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
 .co-qty-k { font-weight: 800; font-size: 15px; }
@@ -133,22 +136,34 @@
 .co-flow .co-sum strong, #sum-line { white-space: nowrap; }
 @media (max-width: 359px) {
   .co-qty-k { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .co-flow .stepper button { width: 40px; height: 40px; }
+  .co-flow .steps li { white-space: nowrap; }
+  .co-flow .steps li + li { margin-left: 6px; padding-left: 16px; background-size: 10px 1px; }
 }
 .co-bar-terms { grid-column: 1 / -1; margin: 0; font-size: 13px; color: var(--muted); }
 .co-bar-terms a { color: var(--ink); font-weight: 700; }
 
 @media (min-width: 640px) { .co-row2 { grid-template-columns: 1fr 1fr; } }
 
-/* Short screens (zoomed in, or a phone on its side): the bar scrolls with the page instead of covering it */
-@media (max-width: 999px) and (max-height: 420px) { .co-flow .co-bar { position: static; } }
+/* Loading: the dates, the deadline and the first line keep their places. */
+.co-flow .dates:empty { min-height: 87px; }
+@media (max-width: 999px) {
+  #venue-line { min-height: 3.1em; }
+  html:has(.co-flow) { scroll-padding-bottom: 190px; } /* a focused field stops above the fixed bar */
+}
+@media (max-width: 599px) { #seat-deadline { min-height: 3.1em; } }
+/* Short screens (zoomed in, or a phone on its side): the bar follows the step instead of covering it */
+@media (max-width: 999px) and (max-height: 540px) {
+  html:has(.co-flow) { scroll-padding-bottom: 0; }
+  .co-grid { padding-bottom: 24px; }
+  .co-flow .co-bar { position: static; margin-top: 24px; }
+}
 
 /* Desktop: the dinner card beside the active step, carrying the total and the action */
 @media (min-width: 1000px) {
   .co-grid { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: clamp(40px, 6vw, 96px); max-width: 1240px; margin: 0 auto;
     padding: 48px clamp(20px, 4vw, 64px) 96px; align-items: start; }
   .co-flow .co-main { grid-column: 1; grid-row: 1; padding: 0; }
-  .co-side { grid-column: 2; grid-row: 1; position: sticky; top: 24px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); overflow: hidden; }
+  .co-side { display: block; grid-column: 2; grid-row: 1; position: sticky; top: 24px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); overflow: hidden; }
   .co-dinner { display: block; padding: 0; border: 0; background: none; }
   .co-arch { width: auto; height: 220px; margin: 20px 20px 0; border-radius: 180px 180px 0 0; }
   .co-who { padding: 20px 24px 0; }
@@ -175,3 +190,11 @@
   .co-flow .co-bar .btn { width: 100%; margin-top: 14px; }
   .co-bar-terms { display: none; }
 }
+/* Laptops: a shorter card, so Continue is on screen without scrolling. */
+@media (min-width: 1000px) and (max-height: 920px) {
+  .co-grid { padding-top: 28px; }
+  .co-arch { height: 100px; border-radius: 100px 100px 0 0; }
+  .co-day { font-size: 56px; }
+  .co-facts div { padding: 7px 0; }
+}
+@media (min-width: 1000px) and (max-height: 780px) { .co-arch { display: none; } }

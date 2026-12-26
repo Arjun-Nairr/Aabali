@@ -339,8 +339,8 @@ try {
   assert.equal((await hostView(mDinner)).bookings.find((x) => x.id === m1).cancellation.refund.email, "sent", "the host sees the email went out");
   assert.deepEqual(guestEmails(m1)[0].body.to, ["guest08@example.test"]);
   for (const part of [guestEmails(m1)[0].body.text, guestEmails(m1)[0].body.html])
-    assert.ok(part.includes("our refund has been marked as sent. This is a test booking, so no money moves.") && !part.includes("Your bank"), "a test payment says so");
-  assert.ok(guestEmails(m1)[0].body.subject.startsWith("Test booking: ") && guestEmails(m1)[0].body.text.includes("Refund: AED 520"));
+    assert.ok(part.includes("our refund has been marked as sent. This was a practice booking, so no money moves.") && !part.includes("Your bank"), "a test payment says so");
+  assert.ok(guestEmails(m1)[0].body.subject.startsWith("Practice booking: ") && guestEmails(m1)[0].body.text.includes("Refund: AED 520"));
   assert.equal((await view(sign(m1))).body.cancellation.refund.status, "completed");
   // A lost reply is retried by the schedule with the same request, and delivered once. This one is a live payment.
   await sql.query("update payments set test = false where booking_id = $1", [m2]);

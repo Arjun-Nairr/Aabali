@@ -27,6 +27,5 @@ SITE_URL=http://localhost:8787
 # Optional: host inbox for cancellation emails (Resend Free without a verified domain only reaches the account's own inbox).
 # HOST_NOTIFY_EMAIL=
 # Ticket 09: the scheduled job sends 24-hour reminders with RESEND_API_KEY and SITE_URL above (no extra settings).
-# Ticket 12: the owner-approved public preview sets PUBLIC_PREVIEW=true. Checkout then says payment is switched off
-# and the server refuses to start a payment, whatever ZIINA_TEST or ZIINA_LIVE says. Leave unset for development.
+# Ticket 12: PUBLIC_PREVIEW=true turns booking off. Checkout then says payment is switched off and the server refuses to start a payment, whatever ZIINA_TEST or ZIINA_LIVE says. Leave unset for development.
 # PUBLIC_PREVIEW=true

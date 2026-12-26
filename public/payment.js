@@ -37,7 +37,7 @@ async function check() {
       `<p class="lede">Open this page in the same browser tab you used to book. If you paid, your booking is still processed, and we email you the result.</p>
       <div class="pb-actions"><a class="btn btn-ghost btn-block" href="./">Back to the homepage</a></div>`);
   }
-  const r = await fetch(`/api/holds/${bookingId}/payment`, { headers: { "x-hold-token": token } }).catch(() => null);
+  const r = await fetch(`/api/holds/${bookingId}/payment`, { headers: { "x-hold-token": token }, signal: AbortSignal.timeout(25000) }).catch(() => null);
   const b = r ? await r.json().catch(() => ({})) : {};
   // No answer (connection lost, server unreachable): the payment's status is unknown, so say only that and offer a
   // fresh check. Nothing here starts a payment.
@@ -108,7 +108,7 @@ function render(b) {
     }, 1000);
     document.querySelector("#retry").onclick = (e) => pay(e, { startsAt: b.startsAt, venue: b.venue });
   } else if (b.outcome === "cancelled") {
-    const refund = b.refund && (b.refund.test ? "This was a test booking, so no money moves." : REFUND_TEXT[b.refund.status]?.(aed(b.refund.amountFils)));
+    const refund = b.refund && (b.refund.test ? "This was a practice booking, so no money moves." : REFUND_TEXT[b.refund.status]?.(aed(b.refund.amountFils)));
     show("This booking was cancelled", `<p class="pb-status is-off">Cancelled on ${dubai.date(b.cancelledAt)}</p>
       <p class="lede">Your booking for ${what} was cancelled. The seats went back on sale.${refund ? ` ${refund}` : ""}</p>
       ${card([["Reference", esc(b.reference)]], { past: true })}

@@ -12,10 +12,11 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; } /* component display rules must not override the hidden attribute */
-@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+/* home.js adds .settled once the page has reached the section it was opened at; before that, a smooth scroll overshoots. */
+@media (prefers-reduced-motion: no-preference) { html.settled { scroll-behavior: smooth; } }
 body { margin: 0; background: var(--surface); color: var(--ink); font: 400 17px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
 img { display: block; max-width: 100%; }
-h1, h2 { font-weight: 700; letter-spacing: -0.01em; line-height: 1.15; margin: 0; }
+h1, h2 { font-weight: 700; letter-spacing: -0.01em; line-height: 1.15; margin: 0; text-wrap: balance; }
 .wrap { width: min(1200px, 100% - 48px); margin-inline: auto; }
 .muted { color: var(--muted); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -90,7 +91,7 @@ input:user-invalid { border-color: var(--accent); border-width: 2px; }
 .seat h2 { font-size: 19px; }
 .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 0 12px; margin-bottom: 14px; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 16px; cursor: pointer; }
-.check input { accent-color: var(--accent); width: 20px; height: 20px; margin: 0; }
+.check input { flex: none; accent-color: var(--accent); width: 20px; height: 20px; margin: 0; }
 .check:has(input:checked) { font-weight: 700; }
 
 /* Review: sections divided by rules */
@@ -101,7 +102,7 @@ input:user-invalid { border-color: var(--accent); border-width: 2px; }
 .rv-head { display: flex; justify-content: space-between; align-items: baseline; }
 .link { background: none; border: 0; padding: 4px 0; font: 600 15px var(--font); color: var(--ink); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .rv-guests { list-style: none; margin: 6px 0 0; padding: 0; }
-.rv-guests li { padding: 10px 0; }
+.rv-guests li { padding: 10px 0; overflow-wrap: anywhere; }
 .rv-guests li + li { border-top: 1px dashed var(--line); }
 .rv-guests small { display: block; color: var(--muted); font-size: 14px; }
 .rv-guests .allergy { display: block; font-size: 14px; font-weight: 700; }

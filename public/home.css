@@ -37,6 +37,7 @@
 @media (max-width: 359px) {
   .site-header { flex-wrap: wrap; row-gap: 0; padding-top: 12px; }
   .site-nav { width: 100%; margin-left: 0; justify-content: space-between; }
+  .hero-photo { --shade: 34%; } /* the links' second line stays readable over the photo */
 }
 
 /* ---------- 1 · Opening scene ---------- */
@@ -47,12 +48,19 @@
 .hero-photo img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 40%; }
 .hero-photo::after { content: ""; position: absolute; inset: 0;
   background: linear-gradient(to top, rgb(16 11 6 / .82) 0%, rgb(16 11 6 / .35) 30%, rgb(16 11 6 / 0) 52%),
-              linear-gradient(to bottom, rgb(16 11 6 / .5), rgb(16 11 6 / 0) 18%); }
+              linear-gradient(to bottom, rgb(16 11 6 / .5), rgb(16 11 6 / 0) var(--shade, 18%)); }
 .hero-copy { position: relative; z-index: 1; color: #fff; }
 .hero h1 { font-size: clamp(50px, 9.4vw, 152px); line-height: .9; margin: 0 0 18px; }
 .hero h1 span { display: block; }
 .hero h1 span:last-child { padding-left: .9em; }
 .hero-sub { font-size: 17px; max-width: 30ch; margin: 0 0 22px; color: #f3ece2; }
+/* A phone on its side: the opening fits one screen, and no photo is taller than it. */
+@media (max-height: 480px) and (max-width: 899px) {
+  .hero-stage { min-height: 100svh; padding: 84px var(--gutter) 20px; }
+  .hero h1 { font-size: min(9.4vw, 19svh); margin-bottom: 12px; }
+  .hero-sub { max-width: none; margin-bottom: 14px; }
+  .home .nt-photo::before, .home .nt-photo img, .home .host-portrait img { aspect-ratio: auto; height: 85svh; }
+}
 
 /* ---------- 2 · The Next Table: details, then the photo; side by side from laptop width ---------- */
 .nt { display: grid; gap: 32px; padding: clamp(56px, 8vw, 112px) var(--gutter) 0; }
@@ -80,7 +88,7 @@
 .host-dots { position: absolute; z-index: 0; width: 62vw; top: 24px; right: -14vw; transform: rotate(-10deg); pointer-events: none; }
 .host-portrait, .host-copy { position: relative; z-index: 1; margin: 0; }
 .host-portrait img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; object-position: 50% 35%; }
-.slogan { font: 700 clamp(40px, 7vw, 118px)/1.15 "Reem Kufi", "Noto Kufi Arabic", sans-serif; color: var(--accent); margin: 0; }
+.slogan { font: 700 clamp(40px, 7vw, 118px)/1.15 "Reem Kufi", sans-serif; color: var(--accent); margin: 0; }
 .host-story h2 { font-size: clamp(30px, 3.4vw, 50px); font-style: italic; font-weight: 300; margin: 4px 0 22px; }
 .host-copy > p:not(.slogan):not(.eyebrow) { max-width: 46ch; }
 
@@ -106,8 +114,8 @@
   gap: 1.4cqw; padding: 0 3cqw 6cqw; text-align: center; color: var(--ink); background: #f5efe5;
   border-radius: 20cqw 20cqw 1cqw 1cqw; outline: .5cqw solid rgb(26 22 19 / .14); outline-offset: -2.2cqw; }
 .place-card img { width: 9cqw; height: auto; margin-bottom: auto; margin-top: 7cqw; }
-.place-kicker { font: italic 400 3.8cqw/1.2 var(--display); color: var(--muted); font-variation-settings: "SOFT" 100; }
-.place-label { font: 800 4.4cqw/1.15 var(--font); }
+.place-kicker { font: italic 400 max(12px, 3.8cqw)/1.2 var(--display); color: var(--muted); font-variation-settings: "SOFT" 100; }
+.place-label { font: 800 max(13px, 4.4cqw)/1.15 var(--font); }
 .place-label span { color: var(--accent); }
 
 /* Phone: two rows of prints, scattered, with the place card on top in the middle. Fewer prints: a shorter table. */
@@ -139,8 +147,8 @@
   .deal .place-card { --w: 17; --x: calc(88 - var(--s)); --y: 17.5; --r: 2; gap: .6cqw; padding: 0 1.2cqw 2.4cqw;
     border-radius: 8.5cqw 8.5cqw .5cqw .5cqw; outline-width: .2cqw; outline-offset: -.9cqw; }
   .place-card img { width: 4cqw; margin-top: 3cqw; }
-  .place-kicker { font-size: 1.5cqw; }
-  .place-label { font-size: 1.75cqw; }
+  .place-kicker { font-size: max(12px, 1.5cqw); }
+  .place-label { font-size: max(13px, 1.75cqw); }
 }
 
 /* Pointer devices: the print under the pointer lifts off the table. */
@@ -149,7 +157,7 @@
 /* ---------- 6 · The menu ---------- */
 .menu { display: grid; gap: 40px; padding: 0 0 clamp(72px, 10vw, 140px); }
 .menu-photo { margin: 0; }
-.menu-photo img { width: 100%; height: 70svh; object-fit: cover; object-position: 50% 55%; }
+.menu-photo img { width: 100%; height: 70svh; object-fit: cover; object-position: 50% 55%; background: var(--night); }
 .menu-photo figcaption { font-size: 13px; color: var(--muted); margin: 10px var(--gutter) 0; }
 .menu-copy { margin-inline: var(--gutter); }
 .menu h2 { font-size: clamp(40px, 5vw, 76px); line-height: 1; margin: 0 0 12px; }
@@ -171,7 +179,7 @@
 .date-main { display: grid; gap: 4px; min-width: 0; }
 .date-main strong { font: 400 clamp(22px, 2.2vw, 30px)/1.15 var(--display); font-variation-settings: "SOFT" 100; }
 .date-main > span { color: var(--muted); }
-.date-tag { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 2px 10px; border-radius: 99px; background: var(--ink); color: var(--surface);
+.date-tag { display: inline-block; vertical-align: middle; padding: 2px 10px; border-radius: 99px; background: var(--ink); color: var(--surface);
   font: 800 12px/1.5 var(--font); letter-spacing: .04em; }
 .date-seats { display: flex; align-items: center; gap: 12px; margin-top: 6px; color: var(--ink) !important; font-weight: 700; font-size: 15px; }
 .date-seats .nt-meter { width: 88px; flex: none; }
@@ -217,7 +225,7 @@
   .host-portrait { grid-column: 1 / 6; grid-row: 1; }
   .host-portrait img { aspect-ratio: auto; height: min(88svh, 900px); }
   .host-copy { grid-column: 7 / 13; grid-row: 1; }
-  .slogan { white-space: nowrap; }
+  .slogan { white-space: nowrap; text-align: left; } /* in line with the heading below it */
 
   .menu { grid-template-columns: repeat(12, 1fr); column-gap: 24px; padding-top: clamp(72px, 10vw, 140px); align-items: start; }
   .menu-photo { grid-column: 1 / 7; }

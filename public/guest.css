@@ -13,7 +13,7 @@
 
 /* Header: the logomark and name, linking home; the page's place on the right. */
 .pb-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px var(--gutter); border-bottom: 1px solid var(--line); }
-.pb-brand { display: inline-flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; font: 400 20px/1 var(--display); font-variation-settings: "SOFT" 100; }
+.pb-brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: inherit; text-decoration: none; font: 400 20px/1 var(--display); font-variation-settings: "SOFT" 100; }
 .pb-brand img { width: 30px; height: auto; }
 .pb-where { font-size: 14px; color: var(--muted); }
 
@@ -61,7 +61,7 @@
 }
 
 /* Cards: one per part of the page. */
-.pb-card { margin-top: 16px; padding: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+.pb-card { overflow-wrap: anywhere; margin-top: 16px; padding: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
 .pb-card h2 { margin: 0 0 10px; font: 400 24px/1.15 var(--display); letter-spacing: -0.01em; font-variation-settings: "SOFT" 100; }
 .pb-card > p { margin: 8px 0 0; }
 .pb-card > p:first-of-type { margin-top: 0; }
@@ -100,13 +100,13 @@
 
 /* Footer: a way home on every page. */
 .pb-foot { padding: 24px var(--gutter) 32px; border-top: 1px solid var(--line); font-size: 14px; color: var(--muted); }
-.pb-foot a { color: var(--ink); font-weight: 700; text-underline-offset: 3px; }
+.pb-foot a { display: inline-block; padding: 10px 0; color: var(--ink); font-weight: 700; text-underline-offset: 3px; }
 
 /* ---------- Private dinner album: the Photo Album's night palette and viewer (gallery.css) ---------- */
 .guest-night { --night: #15110d; --on-night: #f5efe5; --on-night-muted: #cfc4b3; background: var(--night); color: var(--on-night);
   --muted: var(--on-night-muted); --line: rgb(245 239 229 / .16); }
 .guest-night .pb-head { border-color: var(--line); }
-.guest-night .pb-main { max-width: 1040px; }
+.guest-night .pb-main { max-width: 1040px; padding-inline: var(--gutter); }
 .guest-night .lede a, .guest-night .pb-foot a { color: #fff; }
 .guest-night .pb-card { color: var(--ink); --muted: #5c544b; --line: #d9cfbe; }
 .guest-night .pb-card .fine { color: var(--muted); }

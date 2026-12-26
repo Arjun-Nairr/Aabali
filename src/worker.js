@@ -23,7 +23,7 @@ const HOLD_MINUTES = 15;
 const ALLERGENS = ["Nuts", "Dairy", "Gluten", "Shellfish", "Egg", "Sesame"];
 const DIETS = ["No restriction", "Vegetarian", "Vegan", "Pescatarian", "Halal only", "Other (add a note)"];
 const OTHER_DIET = DIETS.at(-1); // needs a non-blank note
-// Ticket 12: one switch for whether a payment may start. PUBLIC_PREVIEW=true (the owner-approved preview) always turns
+// Ticket 12: one switch for whether a payment may start. PUBLIC_PREVIEW=true always turns
 // payments off. Otherwise ZIINA_TEST=true takes Ziina test payments and ZIINA_LIVE=true real ones (launch, with the
 // owner's approval). Neither, or both, is off. Returns "test", "live" or null (off).
 export const paymentMode = (env) => {
@@ -248,6 +248,7 @@ async function updateDinner(sql, id, v, status, body) {
          status = coalesce($2::text, d.status), updated_at = now()
        where d.id = $1
          and ($2::text is distinct from 'published' or coalesce($3::timestamptz, d.starts_at) > now())
+         and (coalesce($2::text, d.status) <> 'published' or btrim(coalesce($4, d.venue)) <> '')
          and coalesce($5::int, d.capacity) >= ${TAKEN}
          and not ${STALE("$10")} and not ${c.reused}
          and ($9::boolean or not (${c.affects} and (${c.moved} or ${c.relocated} or ${c.hidden})))
@@ -255,7 +256,7 @@ async function updateDinner(sql, id, v, status, body) {
       [id, status, v.startsAt ?? null, v.venue ?? null, v.capacity ?? null, v.priceFils ?? null, v.arrivalDetails ?? null, v.address ?? null, confirmed, base],
     ),
     tx.query(
-      `select coalesce($2::timestamptz, d.starts_at) > now() as future, ${TAKEN}::int as taken, d.capacity, ${STALE("$6")} as stale, ${was.reused} as reused,
+      `select coalesce($2::timestamptz, d.starts_at) > now() as future, coalesce($5::text, d.status) = 'published' and btrim(coalesce($3, d.venue)) = '' as no_venue, ${TAKEN}::int as taken, d.capacity, ${STALE("$6")} as stale, ${was.reused} as reused,
               ${was.affects} as affects, ${was.moved} as moved, ${was.relocated} as relocated, ${was.hidden} as hidden,
               (select count(*)::int from bookings b where b.dinner_id = d.id and b.status = 'confirmed') as booked,
               (select coalesce(sum(b.seats), 0)::int from bookings b where b.dinner_id = d.id and b.status = 'confirmed') as booked_seats,
@@ -270,6 +271,7 @@ async function updateDinner(sql, id, v, status, body) {
   if (diag.reused) return err(409, "This dinner has already happened and has bookings, so it can’t be moved to a new date: its guests would come with it. Create a new dinner instead.");
   if (status === "published" && !diag.future)
     return err(400, "This dinner’s date and time have already passed, so it can’t be published. Change it to a future date first.");
+  if (diag.no_venue) return err(400, status === "published" ? "Add the venue name or area before publishing." : "A published dinner needs a venue name or area.");
   if ((v.capacity ?? diag.capacity) >= diag.taken && !confirmed && diag.affects) {
     const people = [diag.booked && `${diag.booked} confirmed ${diag.booked === 1 ? "booking" : "bookings"} (${diag.booked_seats} ${diag.booked_seats === 1 ? "seat" : "seats"})`,
       diag.holds && `${diag.holds} ${diag.holds === 1 ? "guest" : "guests"} in checkout now`].filter(Boolean).join(" and ");
@@ -289,6 +291,8 @@ async function updateDinner(sql, id, v, status, body) {
 
 async function holds(req, path, sql, env, url) {
   if (path === "/api/holds" && req.method === "POST") {
+    // Browsers always send Origin here: another site's page can't use its visitors to fill the tables.
+    if (req.headers.has("origin") && !sameOrigin(req, url)) return err(403, "Cross-site request refused");
     const limited = await holdRateLimited(req, env);
     if (limited) return limited;
     return createHold(req, sql, env);
@@ -1123,12 +1127,12 @@ async function sendRefundEmail(sql, env, id) {
 export function refundEmail(b, link) {
   const ref = bookingRef(b.id), first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
   const rows = [["Booking reference", ref], ["Dinner", `${dubaiLong(b.starts_at)} (Dubai time)`], ["Refund", aedText(b.refund_fils)]];
-  const sent = b.test ? "Your refund has been marked as sent. This is a test booking, so no money moves."
+  const sent = b.test ? "Your refund has been marked as sent. This was a practice booking, so no money moves."
     : "Your refund has been sent. Your bank may take 5–7 business days to show it.", note = "This is for your cancelled booking.";
   const text = [`Hi ${first},`, "", sent, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", note, "",
     `View your booking: ${link}`, "This link is private to your booking. Please don’t forward it.", "", "A’abali Supper Club · Dubai"].join("\n");
-  return { subject: `${b.test ? "Test booking: your" : "Your"} A’abali refund has been sent · ${ref}`, text,
-    html: emailHtml({ heading: b.test ? "Your test refund" : "Your refund has been sent", intro: `Hi ${first}, y${sent.slice(1)}`, rows, note, link, ref, button: "View your booking" }) };
+  return { subject: `${b.test ? "Practice booking: your" : "Your"} A’abali refund has been sent · ${ref}`, text,
+    html: emailHtml({ heading: b.test ? "Your practice refund" : "Your refund has been sent", intro: `Hi ${first}, y${sent.slice(1)}`, rows, note, link, ref, button: "View your booking" }) };
 }
 async function sendDueRefundEmails(sql, env) {
   if (!env.RESEND_API_KEY || !env.SITE_URL) return;
@@ -1161,7 +1165,7 @@ export function reminderEmail(b, link) {
   const ref = bookingRef(b.id);
   const when = `${dubaiLong(b.starts_at)} (Dubai time)`;
   const first = (b.booker_name ?? "").trim().split(/\s+/)[0] || "there";
-  const rows = [["Booking reference", ref], ["Arrive", when], ["Venue", b.venue], ["Address", b.address],
+  const rows = [["Booking reference", ref], ["Dinner", when], ["Venue", b.venue], ["Address", b.address],
     ["Seats", `${b.seats} ${b.seats === 1 ? "seat" : "seats"}`], ["Guests", b.guests.map((g) => g.name).join(", ")]];
   const note = b.arrival_details ? `Arrival and parking: ${b.arrival_details}` : "We look forward to seeing you.";
   const text = [`Hi ${first},`, "", "Your A’abali dinner is coming up. Here is everything you need to arrive.", "",
@@ -1215,8 +1219,8 @@ export function confirmationEmail(b, link) {
   const rows = [["Booking reference", ref], ["Dinner", `${when} (Dubai time)`], ["Venue", b.venue],
     ...(withArrival ? [["Address", b.address]] : []), ["Seats", seats],
     ["Guests", b.guests.map((g) => g.name).join(", ")], ["Paid", aedText(b.seats * b.unit_price_fils)],
-    ["Cancel for a refund", cancelBy > Date.now() ? `By ${dubaiLong(cancelBy)} (Dubai time), from Manage your booking. A’abali sends the refund and emails you when it’s done`
-      : `Closed: cancellation ends ${CANCEL_DAYS} days before dinner`]];
+    ["Cancel for a refund", cancelBy > Date.now() ? `By ${dubaiLong(cancelBy)} (Dubai time), from Manage your booking. A’abali sends the refund and emails you when it’s done.`
+      : `Closed: cancellation ends ${CANCEL_DAYS} days before dinner.`]];
   // The exact address and parking are on the private Manage Booking page from confirmation (Ticket 12 correction);
   // the 24-hour reminder repeats them. Bookings made inside 24 hours get them here too.
   const arrival = withArrival ? `${b.arrival_details || "We look forward to seeing you."}
@@ -1225,7 +1229,7 @@ Your private booking page has these details too.`
     : b.address?.trim() ? "The exact address and parking details are on your private booking page now (button below). Your reminder the day before dinner repeats them."
     : "The exact address and parking details will appear on your private booking page once they’re confirmed. Your reminder the day before dinner repeats them.";
   const text = [`Hi ${first},`, "", "Your seats at A’abali Supper Club are confirmed.", "",
-    ...rows.map(([k, v]) => `${k}: ${v}`), "", arrival, "",
+    ...rows.map(([k, v]) => `${k}: ${v}`), "", arrival.replace("(button below)", "(link below)"), "",
     `Manage your booking: ${link}`, "This link is private to your booking. Please don’t forward it.", "",
     "A’abali Supper Club · Dubai"].join("\n");
   const html = emailHtml({ heading: "Your booking is confirmed", intro: `Hi ${first}, your seats are confirmed. Here are the details.`,
@@ -1239,7 +1243,7 @@ export const confirmationHasArrival = (b) => Boolean(b.booked_late && b.address?
 // The guest email layout (confirmation, reminder). `note` is plain text; line breaks are kept.
 function emailHtml({ heading, intro, rows, note, link = null, ref, button = "Manage your booking", second = null }) {
   const td = "padding:10px 0;border-bottom:1px solid #d9cfbe;vertical-align:top";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#f5efe5;color:#1a1613;font:16px/1.5 Nunito,Arial,sans-serif">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#f5efe5;color:#1a1613;font:16px/1.5 Nunito,Arial,sans-serif">
 <div style="max-width:520px;margin:0 auto;padding:32px 20px">
 <p style="margin:0 0 4px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#5c544b">A’abali Supper Club</p>
 <h1 style="margin:0 0 16px;font-size:26px;line-height:1.2">${escHtml(heading)}</h1>

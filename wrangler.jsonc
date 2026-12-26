@@ -21,28 +21,30 @@
   // Re-checks unresolved Ziina payments (closed tabs, missed webhooks) and sends due emails. See scheduled() in src/worker.js.
   "triggers": { "crons": ["*/30 * * * *"] },
   // Private dinner photo album (images and records in Neon): on for local development and checks. Named environments
-  // don't inherit vars: the preview has it on (owner approved, 1 Dec 2026); production keeps "false" until approved.
+  // don't inherit vars: the preview has it on (owner approved, 1 Dec 2026), and so does production (26 Dec 2026).
   "vars": { "PHOTO_ALBUM": "true" },
   "dev": { "port": 8787 },
 
   "env": {
-    // Owner-approved public preview: payments off on the server and in checkout, no scheduled job (no reminders or
-    // surveys from the preview database), its own Worker name and database. Before deploying:
+    // Owner-approved public preview: Ziina test mode since 26 Dec 2026 (owner's request; test card, no money moves.
+    // "PUBLIC_PREVIEW": "true" turns booking off again), no scheduled job (no reminders or
+    // surveys), its own Worker name. It shares the DEVELOPMENT database, so the local checks briefly show on it. Before deploying:
     //   wrangler secret put <NAME> --env preview   for each name in secrets.required
-    //   npm run preflight -- --env preview          and   npm run preview:audit -- --db <VAR>
+    //   npm run preflight -- --env preview
     "preview": {
       "name": "aabali-preview",
-      "vars": { "PUBLIC_PREVIEW": "true", "ZIINA_TEST": "false", "PHOTO_ALBUM": "true" },
+      "vars": { "PUBLIC_PREVIEW": "false", "ZIINA_TEST": "true", "PHOTO_ALBUM": "true" },
       "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1202", "simple": { "limit": 5, "period": 60 } }],
       "triggers": { "crons": [] },
-      "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL"] }
+      "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL",
+        "ZIINA_API_KEY", "ZIINA_WEBHOOK_SECRET", "RESEND_API_KEY"] }
     },
     // Paid launch (after Ticket 13 and owner approval). Payments stay off until "ZIINA_LIVE": "true" is added to
     // vars below: real money, owner approval first. The host sends refunds in Ziina and marks them in the dashboard (owner decision, 22 Dec 2026).
     "production": {
       "name": "aabali",
       // AUTO_DELETE: old guest details are removed by the scheduled job (deleteOldDetails). Production only.
-      "vars": { "PHOTO_ALBUM": "false", "AUTO_DELETE": "true" },
+      "vars": { "PHOTO_ALBUM": "true", "AUTO_DELETE": "true" },
       "ratelimits": [{ "name": "HOLD_LIMITER", "namespace_id": "1203", "simple": { "limit": 5, "period": 60 } }],
       "triggers": { "crons": ["*/30 * * * *"] },
       "secrets": { "required": ["DATABASE_URL", "NEON_AUTH_URL", "HOST_USER_IDS", "MANAGE_LINK_SECRET", "SITE_URL",

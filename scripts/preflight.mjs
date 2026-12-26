@@ -1,5 +1,5 @@
 // Deploy preflight (audit #15). Checks, without deploying, that a named environment in wrangler.jsonc is safe:
-//   preview:    payments off (PUBLIC_PREVIEW=true, ZIINA_TEST not "true"), no scheduled job, hold rate limit, secrets listed
+//   preview:    never real payments (off, or Ziina test mode), no scheduled job, hold rate limit, secrets listed
 //   production: scheduled job on, hold rate limit, secrets listed; says whether payments are off, test or live
 // and, for both, that public/_headers forbids framing. Then `wrangler deploy --dry-run --env <env>` validates and bundles
 // the Worker locally (nothing is uploaded). If you are logged in to Cloudflare it also lists which required secrets are
@@ -23,8 +23,6 @@ if (env) {
   need(env.ratelimits?.some((r) => r.name === "HOLD_LIMITER"), "HOLD_LIMITER rate limit is missing (named environments don't inherit it)");
   need(Array.isArray(env.secrets?.required) && env.secrets.required.includes("MANAGE_LINK_SECRET"), "secrets.required must list the required secrets");
   if (name === "preview") {
-    need(vars.PUBLIC_PREVIEW === "true", "preview must set PUBLIC_PREVIEW=true (payments off)");
-    need(vars.ZIINA_TEST !== "true", "preview must not set ZIINA_TEST=true");
     need(vars.ZIINA_LIVE !== "true", "preview must not set ZIINA_LIVE=true");
     need(Array.isArray(env.triggers?.crons) && env.triggers.crons.length === 0, "preview must have no cron (no reminders or surveys from the preview)");
   } else {

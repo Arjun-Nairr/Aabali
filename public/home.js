@@ -125,4 +125,5 @@ const dinnersReady = loadDinners()
     f("menu-heading").textContent = "The menu";
   });
 dinnersReady.then(returnTo);
-Promise.all([albumReady, dinnersReady]).then(returnTo);
+Promise.all([albumReady, dinnersReady]).then(returnTo)
+  .then(() => document.documentElement.classList.add("settled")); // from here, links scroll smoothly (styles.css)

@@ -132,6 +132,13 @@ try {
   assert.deepEqual(await dbRow(created.id), before, "a refused publish must not save its edits either");
   console.log("✓ publishing a past dinner (stored or edited into the past) is refused with a clear message; nothing changes");
 
+  // A dinner without a venue can't be published, and a published one can't lose its venue.
+  r = await publish(created.id, { published: true, dinner: { ...edited, venue: " " } });
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /venue/);
+  assert.deepEqual(await dbRow(created.id), before);
+  console.log("✓ publishing without a venue is refused; nothing changes");
+
   // Past published dinners and drafts never appear publicly.
   const pubIds = new Set((await publicList()).map((d) => d.id));
   const rows = await sql.query("select id, status, starts_at from dinners");

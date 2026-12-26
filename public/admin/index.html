@@ -19,7 +19,11 @@
       document.documentElement.dataset.pref = pref;
     })();
   </script>
+  <link rel="preload" as="font" type="font/woff2" href="../assets/fonts/nunito-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="../assets/fonts/fraunces-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="../assets/fonts/fraunces-italic-latin.woff2" crossorigin>
   <link rel="stylesheet" href="../fonts.css">
+  <script>setTimeout(() => { if (!document.fonts.check("1em Nunito")) document.querySelector('[href$="fonts.css"]').disabled = true; }, 2500);</script><!-- see fonts.css -->
   <link rel="stylesheet" href="admin.css">
 </head>
 <body class="host">
@@ -37,12 +41,12 @@
         <form id="auth-form">
           <label class="field" id="name-field" hidden>Your name<input name="name" autocomplete="name"></label>
           <label class="field">Email<input name="email" type="email" autocomplete="username" required></label>
-          <label class="field">Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+          <label class="field"><span id="password-label">Password</span><input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
           <p class="form-error" id="auth-error" role="alert"></p>
           <button class="btn btn-block" id="auth-submit">Sign in</button>
         </form>
         <p class="fine"><button type="button" class="link" id="forgot">Forgot password?</button></p>
-        <p class="fine"><button type="button" class="link" id="auth-mode">Setting up for the first time? Create the host account (only approved host accounts can open the dashboard)</button></p>
+        <p class="fine"><button type="button" class="link" id="auth-mode">First time here? Create the host account</button></p>
       </section>
 
       <!-- Forgotten password: ask for a code by email, then the code and a new password. -->
@@ -168,7 +172,7 @@
                 <p class="fine" id="venue-help">For example “Mishka, Al Quds”. Keep the street address for the private field below.</p>
                 <div class="row2">
                   <label class="field">Capacity (seats)<input name="capacity" type="number" min="1" max="500" step="1" required></label>
-                  <label class="field">Price per seat (AED)<input name="price" inputmode="decimal" pattern="\d{1,6}(\.\d{1,2})?" required></label>
+                  <label class="field">Price per seat (AED)<input name="price" inputmode="decimal" pattern="\d{1,6}(\.\d{1,2})?" title="Numbers only, for example 1200" required></label>
                 </div>
               </div>
               <div class="card fieldset">
@@ -249,6 +253,7 @@
           </fieldset>
           <p class="form-error" id="album-error" role="alert"></p>
           <p><button type="button" class="link" id="album-reload" hidden>Reload the latest album</button></p>
+          <p class="fine" id="album-draft" hidden>Unsaved changes.</p>
           <p class="form-ok" id="album-ok" role="status"></p>
           <button class="btn btn-quiet" id="album-save">Save album</button>
         </form>
@@ -268,12 +273,12 @@
   <dialog class="finder" id="finder" aria-labelledby="finder-title">
     <form method="dialog" class="finder-form" id="finder-form">
       <h2 id="finder-title" class="visually-hidden">Find a booking</h2>
-      <label class="finder-field">
+      <div class="finder-field">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-        <span class="visually-hidden">Name, email or reference</span>
+        <label class="visually-hidden" for="finder-input">Name, email or reference</label>
         <input id="finder-input" type="text" role="combobox" aria-autocomplete="list" aria-controls="finder-results" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="Name, email or AB- reference">
-        <kbd aria-hidden="true">Esc</kbd>
-      </label>
+        <button type="button" class="link" id="finder-close">Close</button>
+      </div>
       <ul class="finder-results" id="finder-results" role="listbox" aria-label="Bookings"></ul>
       <div class="finder-more" id="finder-more"></div>
       <p class="finder-status" id="finder-status" role="status"></p>

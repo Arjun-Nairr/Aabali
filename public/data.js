@@ -6,7 +6,7 @@ window.SITE = {
     "Cancel the full booking from your private booking link at least seven days before dinner for a refund.",
 };
 
-window.aed = (fils) => "AED " + (fils / 100).toLocaleString("en-AE", { maximumFractionDigits: 2 });
+window.aed = (fils) => "AED\u00a0" + (fils / 100).toLocaleString("en-AE", { maximumFractionDigits: 2 });
 
 // All dinner times are shown in Dubai time, whatever the visitor's own timezone.
 const fmt = (opts) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", ...opts });
@@ -44,4 +44,4 @@ window.cancelBy = (iso) => new Date(new Date(iso).getTime() - 7 * 864e5);
 // Server switches (payments on or off, test mode, preview), fetched once on the pages that ask for them. {} when they
 // couldn't be read; the next call asks again.
 let siteConfig;
-window.loadConfig = () => (siteConfig ??= fetch("/api/config").then((r) => (r.ok ? r.json() : Promise.reject())).catch(() => ((siteConfig = undefined), {})));
+window.loadConfig = () => (siteConfig ??= fetch("/api/config", { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : Promise.reject())).catch(() => ((siteConfig = undefined), {})));

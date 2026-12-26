@@ -8,7 +8,11 @@
   <title>A’abali Supper Club</title>
   <meta name="description" content="A supper club in Dubai, hosted around one shared table.">
   <!-- Provisional type: Fraunces (soft-serif display) and Nunito stand in for Urbane Rounded; Reem Kufi for Hacen Beirut. -->
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/nunito-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/fraunces-latin.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="assets/fonts/fraunces-italic-latin.woff2" crossorigin>
   <link rel="stylesheet" href="fonts.css">
+  <script>setTimeout(() => { if (!document.fonts.check("1em Nunito")) document.querySelector('[href$="fonts.css"]').disabled = true; }, 2500);</script><!-- see fonts.css -->
   <!-- Preloads mirror the hero <picture> sources exactly, so the browser fetches one hero file early and reuses it. -->
   <link rel="preload" as="image" type="image/webp" imagesrcset="assets/dsc05399-1024.webp 1024w, assets/dsc05399-1440.webp 1440w, assets/dsc05399-2048.webp 2048w" imagesizes="max(100vw, 150vh)" media="(min-width: 768px)" fetchpriority="high">
   <link rel="preload" as="image" type="image/webp" imagesrcset="assets/dsc05400-480.webp 480w, assets/dsc05400-720.webp 720w, assets/dsc05400-1080.webp 1080w" imagesizes="max(100vw, 67vh)" media="(max-width: 767px)" fetchpriority="high">
@@ -88,7 +92,7 @@
          the album has no public photo. -->
     <section class="past" aria-labelledby="past-heading" data-f="past" hidden>
       <h2 id="past-heading">Past dinners</h2>
-      <a class="deal" href="gallery" data-f="deal" aria-label="View Photo Album: photos from past dinners">
+      <a class="deal" href="gallery" data-f="deal">
         <span class="place-card"><img src="assets/logomark.png" alt="" width="40"><span class="place-kicker">More from the table</span><span class="place-label">View Photo Album <span aria-hidden="true">→</span></span></span>
       </a>
     </section>
@@ -127,7 +131,7 @@
         <div class="faq-list">
           <details>
             <summary>Can I come on my own?</summary>
-            <p>Yes. Everyone sits at one long table, and plenty of guests come alone.</p>
+            <p>Yes. Everyone sits at one long table.</p>
           </details>
           <details>
             <summary>What about allergies and dietary needs?</summary>

@@ -74,6 +74,8 @@ $("#failed-retry").onclick = () => { show("loading"); start(); };
 $("#auth-mode").onclick = () => {
   signUp = !signUp;
   $("#name-field").hidden = !signUp;
+  $("#signin h1").textContent = signUp ? "Create the host account" : "Host sign in";
+  $("#password-label").textContent = signUp ? "Choose a password (8 characters or more)" : "Password";
   $("#auth-submit").textContent = signUp ? "Create account" : "Sign in";
   $("#auth-mode").textContent = signUp ? "Already have an account? Sign in" : "First time here? Create the host account";
   $("[name=password]").autocomplete = signUp ? "new-password" : "current-password";
@@ -362,7 +364,7 @@ function drawDinnerPage() {
         <p class="meta">${shortTime.format(new Date(d.startsAt))} · ${esc(d.venue || "No venue yet")} · ${aed(d.priceFils)} a seat${esc(dinnerRef(d))} ${statusPill(d)}</p></div>
       <div class="seats-mini">${b ? `${seatProgress(d.capacity, b.confirmedSeats)}
         <p><strong>${b.confirmedSeats} of ${d.capacity}</strong> confirmed${b.heldSeats ? ` · ${b.heldSeats} on hold` : ""} · ${open} available</p>`
-        : `<p class="muted" role="status">Loading seats…</p>`}</div>`;
+        : `<p class="muted" role="status">${bookingsError ? "Seats couldn’t be loaded" : "Loading seats…"}</p>`}</div>`;
   }
   if (hadFocus) head.querySelector("h1").focus({ preventScroll: true });
   const v = viewName(), n = b ? attentionOf(b).total : 0;
@@ -490,7 +492,7 @@ function drawCounts() {
   }
   const shown = bookings?.dinnerId === selectedId;
   $("#bookings-count").hidden = !shown;
-  if (shown) $("#bookings-count").textContent = bookings.bookings.filter((x) => x.booking !== "cancelled").length;
+  if (shown) $("#bookings-count").textContent = bookings.confirmedSeats;
   if (route().page === "dinner" && !$("#dash").hidden) drawDinnerPage();
 }
 
@@ -528,7 +530,8 @@ function drawToday() {
   const nextLine = next ? ` Next up: ${esc(dubai.date(next.startsAt))}.` : " No dinners coming up.";
   const lede = !loaded ? `Checking your dinners…${nextLine}`
     : n ? `<button type="button" class="jump" data-jump="needs-h">${WORDS[n] ?? `${n} things`} ${n === 1 ? "needs" : "need"} you${DOWN}</button>${nextLine}`
-    : note ? `Some checks didn’t finish.${nextLine}` : `Nothing needs you right now.${nextLine}`;
+    : note ? `Some checks didn’t finish.${nextLine}`
+    : next?.status === "draft" ? `Your ${esc(dubai.date(next.startsAt))} dinner is a draft. Guests can book once you publish it.` : `Nothing needs you right now.${nextLine}`;
   const others = upcomingDinners().filter((d) => d !== next), last = dinners.filter(past).at(-1);
   redraw(el, `${head(lede)}
     ${next ? nextCard(next) : ""}
@@ -556,13 +559,15 @@ function nextCard(d) {
     <div class="tonight-info"><p class="eyebrow">${d.status === "published" ? "Next dinner" : "Next dinner · draft, not on the site yet"} · ${esc(when(d).toLowerCase())}</p>
       <h2 class="tonight-date" id="next-h">${esc(dubai.date(d.startsAt))}</h2>
       <p class="tonight-meta">${shortTime.format(new Date(d.startsAt))} · ${esc(d.venue || "No venue yet")} · ${aed(d.priceFils)} a seat${esc(dinnerRef(d))}</p></div>
-    <div class="tonight-actions"><a class="btn" href="${dinnerHash(d.id, "bookings")}">Guest list</a><a class="btn btn-quiet" href="${dinnerHash(d.id, "kitchen")}">Kitchen</a><a class="btn btn-quiet hide-phone" href="${dinnerHash(d.id, "details")}">Details</a></div>
+    <div class="tonight-actions">${d.status === "published"
+      ? `<a class="btn" href="${dinnerHash(d.id, "bookings")}">Guest list</a><a class="btn btn-quiet" href="${dinnerHash(d.id, "kitchen")}">Kitchen</a><a class="btn btn-quiet hide-phone" href="${dinnerHash(d.id, "details")}">Details</a>`
+      : `<a class="btn" href="${dinnerHash(d.id, "details")}">Finish and publish</a><a class="btn btn-quiet" href="${dinnerHash(d.id, "menu")}">Menu</a>`}</div>
     <div class="seats-figure">${b ? `
       <p class="seats-count"><strong>${b.confirmedSeats}</strong><span>of ${d.capacity} seats confirmed</span></p>
       ${seatProgress(d.capacity, b.confirmedSeats)}
       <p class="seats-status">${b.heldSeats} on hold · ${open} available</p>
       ${holds.length ? `<p class="hold-expiry">Next hold expires at ${dubai.time(holds[0])}</p>` : ""}`
-      : `<p class="muted" role="status">Loading seats…</p>`}</div></section>`;
+      : `<p class="muted" role="status">${overviewFailed && !overviewBusy ? "Seats couldn’t be loaded" : "Loading seats…"}</p>`}</div></section>`;
 }
 
 function dinnerRow(d) {
@@ -656,7 +661,7 @@ $("#editor").addEventListener("submit", (e) => {
   const id = selectedId;
   act(id, () => id
     ? sendDinner(`/api/admin/dinners/${id}`, "PUT", { ...body, updatedAt: baseOf(id) }).then((saved) => [saved, "Saved."])
-    : sendDinner("/api/admin/dinners", "POST", { ...body, id: newDinnerId }).then((saved) => [saved, "Saved as a draft. Publish it when it’s ready for guests."]));
+    : sendDinner("/api/admin/dinners", "POST", { ...body, id: newDinnerId }).then((saved) => [saved, "Saved as a draft. Add the menu next, then publish it here when it’s ready for guests."]));
 });
 
 // Publish / unpublish sends the form's current values, so unsaved edits are saved together with the
@@ -665,6 +670,7 @@ $("#publish").onclick = () => {
   const form = $("#editor");
   if (!form.reportValidity()) return;
   const d = selected(), published = d.status !== "published";
+  if (published && menuDrafts.get(d.id)?.dirty) { $("#edit-ok").textContent = ""; $("#edit-error").textContent = "This dinner’s menu has unsaved changes. Save them in the Menu tab first, then publish."; return; }
   const body = { published, dinner: Object.fromEntries(new FormData(form)), updatedAt: baseOf(d.id) };
   act(d.id, () => sendDinner(`/api/admin/dinners/${d.id}/publish`, "POST", body)
     .then((saved) => [saved, published ? "Saved and published. Guests can now see this dinner." : "Saved and unpublished. This dinner is now a draft."]));
@@ -890,7 +896,7 @@ function drawFinder() {
     + (failed ? `<p class="form-error">${esc(finderRef.message)}</p>` : "")
     + (overviewFailed ? `<p class="form-error">Bookings for ${plural(overviewFailed, "dinner")} couldn’t be loaded, so this search may miss some. <button type="button" class="link" data-overview-retry>Try again</button></p>` : "");
   const loading = overviewBusy && !overviewAt;
-  const status = finderHits.length ? `${plural(total, "booking")}${q ? "" : " coming up"}${total > finderHits.length ? `, first ${finderHits.length} shown` : ""}. Use the arrow keys, then Enter.`
+  const status = finderHits.length ? `${plural(total, "booking")}${q ? "" : " coming up"}${total > finderHits.length ? `, first ${finderHits.length} shown` : ""}.${matchMedia("(hover: hover)").matches ? " Use the arrow keys, then Enter." : ""}`
     : loading ? "Loading bookings…"
     : hex && finderRef?.ref === hex && finderRef.state === "busy" ? `Looking for ${raw.toUpperCase()}…`
     : failed ? `${raw.toUpperCase()} couldn’t be checked. Press Enter to try again.`
@@ -935,7 +941,7 @@ $("#finder-input").addEventListener("keydown", (e) => {
   finderIndex = (finderIndex + (e.key === "ArrowDown" ? 1 : -1) + finderHits.length) % finderHits.length;
   drawFinder();
 });
-$("#finder").addEventListener("click", (e) => { if (e.target === $("#finder")) $("#finder").close(); }); // backdrop
+$("#finder").addEventListener("click", (e) => { if (e.target === $("#finder") || e.target.id === "finder-close") $("#finder").close(); }); // backdrop, Close
 document.addEventListener("keydown", (e) => {
   const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
   if (!typing && !$("#dash").hidden && !$("#finder").open && (e.key === "/" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k"))) {
@@ -1369,7 +1375,7 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------- Feedback and no-shows (Ticket 10) ----------
-const FEEDBACK_EMAIL = { sending: "is being sent", sent: "sent", failed: "could not be confirmed (see Resend)" };
+const FEEDBACK_EMAIL = { sending: "is being sent", sent: "sent", failed: "could not be confirmed" };
 const stars = (n) => `<span class="fb-rating" aria-label="${n} of 5">${"★".repeat(n)}<span aria-hidden="true">${"★".repeat(5 - n)}</span></span>`;
 function feedbackItem(x, withName = false) {
   const f = x.feedback;
@@ -1643,12 +1649,14 @@ function drawAlbum() {
       </div>
     </li>`).join("");
 
+  $("#album-draft").hidden = !albumEdited();
   const used = new Set(albumDraft.map((p) => p.file));
   $("#library").innerHTML = album.library.filter((l) => !used.has(l.file)).map((l) => `<li>
       <button type="button" data-file="${l.file}" ${n >= album.max ? "disabled" : ""}><img src="${l.path}-480.webp" alt=""><span>Add ${l.file.toUpperCase()}${l.showsPeople ? " · people" : ""}</span></button>
     </li>`).join("") || `<li class="fine">Every supplied photo is in the album.</li>`;
 }
 
+const albumEdited = () => !!album && (JSON.stringify(albumDraft) !== JSON.stringify(album.album) || JSON.stringify(permDraft) !== JSON.stringify(album.permissions));
 // One handler for album rows and fixed photos: text inputs, Published and permission checkboxes.
 $("#album-fields").addEventListener("input", (e) => {
   const perm = e.target.dataset.perm;
@@ -1656,6 +1664,7 @@ $("#album-fields").addEventListener("input", (e) => {
   const li = e.target.closest("#album-rows li[data-i]"), k = e.target.dataset.k;
   if (!li || !k) return;
   albumDraft[+li.dataset.i][k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  $("#album-draft").hidden = !albumEdited();
   if (e.target.type === "checkbox") { drawAlbum(); $(`#album-rows li[data-i="${li.dataset.i}"] [data-k="${k}"]`).focus(); }
 });
 $("#album-rows").addEventListener("click", (e) => {
@@ -1700,7 +1709,7 @@ $("#album-reload").onclick = async () => { $("#album-error").textContent = ""; $
 
 // ---- Guest photos (private dinner photo album) ----
 // One library of guest uploads from every dinner, filtered by dinner and status. The supplied photography is the
-// "Supplied photos" filter: shown read-only here with its existing permissions, and edited in Homepage album below.
+// "Supplied photos" filter: shown read-only here with its existing permissions, and edited in Public Photo Album below.
 let gp = null; // last /api/admin/guest-photos answer
 const GP_STATUS = { pending: "Awaiting review", approved: "In the album", rejected: "Not added", removed: "Taken out of the album" };
 const gpDinner = (id) => gp?.dinners.find((d) => d.id === id);
@@ -1753,7 +1762,7 @@ function drawGuestPhotos() {
   // Album numbers: approved photos of each dinner in the order they were approved.
   const approvedOf = (id) => gp.photos.filter((p) => p.dinnerId === id && p.status === "approved").sort((a, b) => a.reviewedAt.localeCompare(b.reviewedAt));
   const number = (p) => approvedOf(p.dinnerId).indexOf(p) + 1;
-  $("#gp-summary").textContent = !gp.enabled ? "Guest photo uploads are off on this site. Supplied photos are under the Dinner filter, and Homepage album below works as before."
+  $("#gp-summary").textContent = !gp.enabled ? "Guest photo uploads are off on this site. Supplied photos are under the Dinner filter, and Public Photo Album below works as before."
     : `${d ? `${d.pending} awaiting review · ${d.approved} of ${L.shown} in the album · one photo per booking · uploads ${new Date(d.uploadsClose) > new Date() ? "open until the end of" : "ended after"} ${dateLabel({ startsAt: new Date(Date.parse(d.uploadsClose) - 1).toISOString() })}`
       : `${gp.dinners.reduce((n, x) => n + x.pending, 0)} awaiting review across all dinners`} · photos are deleted ${L.photoDays} days after upload · ${(gp.storageUsed / 1048576).toFixed(1)} of ${L.storageCap / 1048576} MB used across the site.`;
   $("#gp-list").innerHTML = photos.map((p) => {
@@ -1813,13 +1822,13 @@ $("#gp-list").addEventListener("change", (e) => {
   if (c) gpSend(c.dataset.id, { action: "permissions", [c.dataset.perm]: c.checked }, `[data-perm="${c.dataset.perm}"][data-id="${c.dataset.id}"]`);
 });
 
-// The supplied photography, under its existing permissions (Homepage album below is where those change).
+// The supplied photography, under its existing permissions (Public Photo Album below is where those change).
 async function drawSupplied(mine = gpRequest) {
   $("#gp-status").disabled = true;
   if (!album) await loadAlbum();
   if (!album || mine !== gpRequest) return;
   $("#gp-list").inert = false;
-  $("#gp-summary").textContent = `${album.library.length} supplied photos. They belong to no single dinner, so they stay in this collection; edit them in Homepage album below.`;
+  $("#gp-summary").textContent = `${album.library.length} supplied photos. They belong to no single dinner, so they stay in this collection; edit them in Public Photo Album below.`;
   $("#gp-list").innerHTML = album.library.map((l) => `<li class="gp-card">
       <img src="${l.path}-480.webp" loading="lazy" alt="${esc(l.alt)}">
       <div><p class="album-status ${!l.showsPeople || album.permissions[l.file] ? "is-public" : "is-hidden"}">${l.file.toUpperCase()}</p>
@@ -1829,8 +1838,7 @@ async function drawSupplied(mine = gpRequest) {
 
 // Closing or reloading the tab with something typed and not saved: the browser asks first.
 addEventListener("beforeunload", (e) => {
-  const albumEdited = album && (JSON.stringify(albumDraft) !== JSON.stringify(album.album) || JSON.stringify(permDraft) !== JSON.stringify(album.permissions));
-  if (detailDrafts.size || edits.size || cashDrafts.size || albumEdited || [...menuDrafts.values()].some((m) => m.dirty)) e.preventDefault();
+  if (detailDrafts.size || edits.size || cashDrafts.size || albumEdited() || [...menuDrafts.values()].some((m) => m.dirty)) e.preventDefault();
 });
 
 start();
